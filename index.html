@@ -157,6 +157,7 @@ ul.songs li button{min-height:32px;padding:0 10px;font-size:13px}
     </div>
     <label for="cNotes">음표</label><textarea id="cNotes" placeholder="G4:1 E4:1 G4:1 E4:1 | A4:2 G4:2"></textarea>
     <div class="bar" style="margin-top:8px"><button id="cAdd">추가</button><button id="cPlay">입력한 곡 들어보기</button></div>
+    <p class="note msg" id="cMsg" style="margin:6px 0 0;color:var(--ok)"></p>
     <ul class="songs" id="cList"></ul>
   </div>
 </aside>
@@ -227,7 +228,8 @@ const songs=()=>BUILTIN.concat(customs);
 
 /* ---------- 오디오 ---------- */
 let actx=null;
-function ac(){if(!actx)actx=new (window.AudioContext||window.webkitAudioContext)();if(actx.state==='suspended')actx.resume();return actx}
+function ac(){try{if(navigator.audioSession)navigator.audioSession.type=micOn?'play-and-record':'playback'}catch(e){}
+  if(!actx)actx=new (window.AudioContext||window.webkitAudioContext)();if(actx.state==='suspended')actx.resume();return actx}
 function tone(m,dur=0.8,vol=0.3,when=0){
   const c=ac(),t=c.currentTime+when,f=440*2**((m-69)/12),g=c.createGain();
   g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(vol,t+0.008);g.gain.exponentialRampToValueAtTime(0.001,t+Math.max(0.3,dur*1.6));
@@ -458,7 +460,10 @@ $('rUndo').onclick=()=>{rec.ev.pop();recLive()};
 $('cPlay').onclick=()=>{
   let ns;try{ns=parseSong($('cNotes').value)}catch(e){say(e.message,true);return}
   const sp=60/Math.max(30,+$('cBpm').value||90);
-  ns.forEach(n=>(n.ms||[]).forEach(m=>tone(m,n.d*sp,0.24,n.b*sp+0.05)));
+  ac().resume().catch(()=>{});
+  ns.forEach(n=>(n.ms||[]).forEach(m=>tone(m,n.d*sp,0.24,n.b*sp+0.1)));
+  say(`🔊 재생 중… (${ns.filter(n=>n.ms).length}개 음) — 소리가 안 들리면 휴대폰 무음 모드와 미디어 볼륨을 확인하세요.`);
+  $('cMsg').textContent='🔊 재생 중…';setTimeout(()=>$('cMsg').textContent='',((ns.at(-1).b+ns.at(-1).d)*sp+0.5)*1000);
   const last=ns.at(-1);muteUntil=performance.now()+((last.b+last.d)*sp+0.6)*1000;
 };
 
@@ -580,17 +585,20 @@ $('win').oninput=e=>{set.win=+e.target.value;custom()};
 ['hiKey','names','octFree','metro'].forEach(k=>$(k).onchange=e=>{set[k]=e.target.checked;custom()});
 $('detMode').onchange=e=>{set.poly=e.target.value==='poly';pact.clear();applySet()};
 $('nameStyle').onchange=e=>{set.nameStyle=e.target.value;applySet();buildKb();updateUI()};
-function fillSongs(){$('songSel').innerHTML=songs().map(s=>`<option value="${esc(s.id)}">${esc(s.title)}</option>`).join('');$('songSel').value=set.songId;
-  $('cList').innerHTML=customs.map(s=>`<li><span>${esc(s.title)}</span><button data-del="${esc(s.id)}">삭제</button></li>`).join('')}
+function fillSongs(){$('songSel').innerHTML=songs().map(s=>`<option value="${esc(s.id)}">${s.id[0]==='c'&&!BUILTIN.some(b=>b.id===s.id)?'★ ':''}${esc(s.title)}</option>`).join('');$('songSel').value=set.songId;
+  $('cList').innerHTML=customs.map(s=>`<li><span>${esc(s.title)}</span><span class="row" style="gap:6px"><button data-go="${esc(s.id)}">연습</button><button data-del="${esc(s.id)}">삭제</button></span></li>`).join('')}
 $('songSel').onchange=e=>{set.songId=e.target.value;store.set('pp-set',set);loadSong()};
 $('mFrom').onchange=$('mTo').onchange=()=>reset();
 $('cAdd').onclick=()=>{
   const title=$('cTitle').value.trim()||'내 곡',txt=$('cNotes').value;
   try{parseSong(txt)}catch(e){say(e.message,true);return}
   const s={id:'c'+Date.now(),title,bpm:Math.max(30,+$('cBpm').value||90),ts:Math.max(2,+$('cTs').value||4),notes:txt,src:'직접 추가한 곡'};
-  customs.push(s);store.set('pp-custom',customs);set.songId=s.id;fillSongs();loadSong();say('곡을 추가했어요.');
+  customs.push(s);store.set('pp-custom',customs);set.songId=s.id;store.set('pp-set',set);fillSongs();loadSong();
+  $('cMsg').textContent=`✔ "${title}"을(를) 곡 목록에 추가했어요.`;say(`"${title}" 추가 완료! 시작을 누르면 연습할 수 있어요.`);
+  setTimeout(()=>document.querySelector('.stage').scrollIntoView({behavior:'smooth',block:'start'}),600);
 };
-$('cList').onclick=e=>{const id=e.target.dataset.del;if(!id)return;customs=customs.filter(s=>s.id!==id);store.set('pp-custom',customs);if(set.songId===id)set.songId='starlight';fillSongs();loadSong()};
+$('cList').onclick=e=>{const go=e.target.dataset.go;if(go){set.songId=go;store.set('pp-set',set);fillSongs();loadSong();document.querySelector('.stage').scrollIntoView({behavior:'smooth'});return}
+  const id=e.target.dataset.del;if(!id)return;customs=customs.filter(s=>s.id!==id);store.set('pp-custom',customs);if(set.songId===id)set.songId='starlight';fillSongs();loadSong()};
 
 /* ---------- 입력 장치 ---------- */
 $('btnMic').onclick=()=>{if(!micOn)startMic()};
