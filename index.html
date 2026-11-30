@@ -129,13 +129,16 @@ ul.songs li button{min-height:32px;padding:0 10px;font-size:13px}
 
   <div class="card">
     <h2>마이크 감도</h2>
+    <label for="detMode" style="margin-top:0">인식 방식</label>
+    <select id="detMode"><option value="poly">화음 — 동시에 친 여러 음까지</option><option value="mono">단음 — 한 음씩, 더 빠르고 정확</option></select>
+    <label for="sens">감도</label>
     <input type="range" id="sens" min="1" max="10" value="6" style="width:100%" aria-label="마이크 감도">
     <p class="note" style="margin:4px 0 0">주변 소음에 반응하면 낮추고, 쳐도 안 들리면 올리세요. 피아노 가까이 두면 잘 들려요.</p>
   </div>
 
   <div class="card">
     <h2>곡 직접 추가</h2>
-    <p class="note" style="margin:0 0 6px">사이트의 PDF 악보를 보며 멜로디를 입력하세요. 음이름+옥타브:박 수, 쉼표는 R. 예) <code>C4:1 D4:0.5 F#4:2 R:1</code></p>
+    <p class="note" style="margin:0 0 6px">사이트의 PDF 악보를 보며 멜로디를 입력하세요. 음이름+옥타브:박 수, 쉼표는 R, 화음은 +로 묶기. 예) <code>C4:1 D4:0.5 F#4:2 R:1 C4+E4+G4:2</code></p>
     <label for="cTitle">제목</label><input id="cTitle" style="width:100%;min-height:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:8px 10px">
     <div class="row">
       <div style="flex:1"><label for="cBpm">BPM</label><input type="number" id="cBpm" value="90" min="30" max="240"></div>
@@ -178,6 +181,8 @@ const BUILTIN=[
   notes:'D5 G4:.5 A4:.5 B4:.5 C5:.5 | D5 G4 G4 | E5 C5:.5 D5:.5 E5:.5 F#5:.5 | G5 G4 G4 | C5 D5:.5 C5:.5 B4:.5 A4:.5 | B4 C5:.5 B4:.5 A4:.5 G4:.5 | F#4 G4:.5 A4:.5 B4:.5 G4:.5 | A4:3 | D5 G4:.5 A4:.5 B4:.5 C5:.5 | D5 G4 G4 | E5 C5:.5 D5:.5 E5:.5 F#5:.5 | G5 G4 G4 | C5 D5:.5 C5:.5 B4:.5 A4:.5 | B4 C5:.5 B4:.5 A4:.5 G4:.5 | A4 B4:.5 A4:.5 G4:.5 F#4:.5 | G4:3'},
  {id:'five',title:'워밍업: 도 자리 다섯 손가락',bpm:80,ts:4,src:'연습곡 (사이트 곡 아님)',
   notes:'C4 D4 E4 F4 | G4 F4 E4 D4 | C4 E4 G4 E4 | C4:4'},
+ {id:'chords',title:'워밍업: 기본 화음 (도·파·솔)',bpm:60,ts:4,src:'연습곡 (사이트 곡 아님) — 세 음을 동시에 누르기',
+  notes:'C4+E4+G4:2 C4+F4+A4:2 | B3+D4+G4:2 C4+E4+G4:2 | C4+E4:1 D4+F4:1 E4+G4:1 C4+E4:1 | B3+D4+G4:2 C4+E4+G4:2'},
  {id:'scale',title:'워밍업: 다장조 음계',bpm:80,ts:4,src:'연습곡 (사이트 곡 아님)',
   notes:'C4 D4 E4 F4 | G4 A4 B4 C5 | C5 B4 A4 G4 | F4 E4 D4 C4'}
 ];
@@ -206,9 +211,9 @@ function parseSong(str){
   for(const tok of str.replace(/\|/g,' ').split(/[\s,]+/).filter(Boolean)){
     const [n,d]=tok.split(':');const dur=d?parseFloat(d):1;
     if(!(dur>0))throw new Error('박 수를 읽을 수 없음: '+tok);
-    let m=null;
-    if(!/^r$/i.test(n)){m=parseNote(n);if(m===undefined)throw new Error('음이름을 읽을 수 없음: '+tok)}
-    out.push({m,d:dur,b});b+=dur;
+    let ms=null;
+    if(!/^r$/i.test(n)){ms=[...new Set(n.split('+').map(p=>{const m=parseNote(p);if(m===undefined)throw new Error('음이름을 읽을 수 없음: '+tok);return m}))].sort((a,b)=>a-b)}
+    out.push({ms,m:ms?ms[0]:null,d:dur,b});b+=dur;
   }
   if(!out.some(n=>n.m!==null))throw new Error('음표가 없습니다');
   return out;
@@ -216,8 +221,8 @@ function parseSong(str){
 
 /* ---------- 상태 ---------- */
 let customs=store.get('pp-custom',[]);
-let set=Object.assign({level:'intro',nameStyle:'ko',songId:'starlight'},LEVELS.intro,store.get('pp-set',{}));
-let song,all,notes=[],idx=0,running=false,stat=[],hits=0,wrong=0,errs=[],t0=0,msBeat=600,offBeat=0,viewBeat=0,lastClick=-1,flash={};
+let set=Object.assign({level:'intro',nameStyle:'ko',songId:'starlight',poly:true},LEVELS.intro,store.get('pp-set',{}));
+let song,all,notes=[],idx=0,running=false,stat=[],got=[],hits=0,wrong=0,errs=[],t0=0,msBeat=600,offBeat=0,viewBeat=0,lastClick=-1,flash={};
 const songs=()=>BUILTIN.concat(customs);
 
 /* ---------- 오디오 ---------- */
@@ -244,7 +249,8 @@ async function startMic(){
     try{st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}})}
     catch(e1){if(e1.name==='NotAllowedError'||e1.name==='SecurityError')throw e1;st=await navigator.mediaDevices.getUserMedia({audio:true})}
     if(c.state!=='running')await c.resume();
-    analyser=c.createAnalyser();analyser.fftSize=2048;buf=new Float32Array(2048);
+    analyser=c.createAnalyser();analyser.fftSize=8192;analyser.smoothingTimeConstant=0;
+    buf=new Float32Array(8192);spec=new Float32Array(4096);
     c.createMediaStreamSource(st).connect(analyser);micOn=true;
     $('btnMic').textContent='🎤 마이크 켜짐';$('btnMic').classList.add('on');say('마이크가 켜졌어요. 피아노를 쳐 보세요.');
   }catch(e){
@@ -263,27 +269,77 @@ function yin(x,sr){
   const a=c[T-1]??c[T],b=c[T],e=c[T+1]??c[T],den=a+e-2*b,p=den?T+(a-e)/(2*den):T;
   return sr/p;
 }
+/* 화음 인식: 스펙트럼 봉우리 → 배음 묶기 → 찾은 음의 배음을 빼고 반복 */
+let spec=null;
+function polyDetect(sr){
+  analyser.getFloatFrequencyData(spec);
+  const N=spec.length,hz=sr/(N*2),A=new Float32Array(N);let mx=0;
+  for(let i=0;i<N;i++){A[i]=10**(spec[i]/20);if(i>3&&A[i]>mx)mx=A[i]}
+  if(!(mx>1e-6))return [];
+  const pk=[],lo=Math.max(2,Math.floor(70/hz)),hi=Math.min(N-2,Math.floor(5000/hz));
+  for(let i=lo;i<=hi;i++){const a=A[i];if(a>A[i-1]&&a>=A[i+1]&&a>mx*0.015){const l=A[i-1],r=A[i+1],den=l-2*a+r,o=den?0.5*(l-r)/den:0;pk.push({f:(i+o)*hz,a})}}
+  const res=[];let first=0;
+  for(let it=0;it<6;it++){
+    let best=null;
+    for(let m=43;m<=96;m++){
+      if(res.some(r=>r.m===m))continue;
+      const f0=440*2**((m-69)/12),hs=[];let s=0,cnt=0;
+      for(let h=1;h<=8&&f0*h<5000;h++){
+        let a=0,pi=-1;for(let k=0;k<pk.length;k++){const p=pk[k];if(p.a>a&&Math.abs(p.f/(f0*h)-1)<0.025){a=p.a;pi=k}}
+        hs.push([pi,a]);if(a>0){s+=a/Math.sqrt(h);cnt++}
+      }
+      const hmax=Math.max(...hs.map(v=>v[1]));if(!(hs[0][1]>=hmax*0.12))continue;
+      if(cnt<2&&m<84)continue;
+      if(!best||s>best.s)best={m,s,hs};
+    }
+    if(!best||best.s<mx*0.08)break;
+    if(it===0)first=best.s;else if(best.s<first*0.28)break;
+    res.push({m:best.m,s:best.s});
+    best.hs.forEach(([pi,a],h)=>{if(pi<0)return;const nb=[best.hs[h-1]?.[1],a,best.hs[h+1]?.[1]].filter(x=>x>0);const env=nb.reduce((x,y)=>x+y,0)/nb.length;pk[pi].a=Math.max(0,pk[pi].a-Math.min(a,env))});
+  }
+  return res;
+}
+const pact=new Map();
 function micFrame(){
   if(!micOn)return;
   analyser.getFloatTimeDomainData(buf);
-  let r=0;for(let i=0;i<buf.length;i++)r+=buf[i]*buf[i];r=Math.sqrt(r/buf.length);
-  const thr=0.003+(10-$('sens').value)*0.004;det.frame++;
+  const x=buf.subarray(buf.length-2048);
+  let r=0;for(let i=0;i<x.length;i++)r+=x[i]*x[i];r=Math.sqrt(r/x.length);
+  const thr=0.003+(10-$('sens').value)*0.004,now=performance.now();det.frame++;
   const h=det.hist;const minPrev=h.length?Math.min(...h.slice(-5)):0;h.push(r);if(h.length>12)h.shift();
-  if(r>thr*1.5&&r>minPrev*1.7)det.attack=true;
-  if(r<thr){if(++det.silent>4){det.last=-1;if(rec.on&&rec.mode==='rhythm'){const e=rec.ev.at(-1);if(e&&e.end==null&&e.mic)e.end=performance.now()-rec.t0}}det.cand=-1;showHeard(null);return}
+  if(r>thr*1.5&&r>minPrev*1.7){det.attack=true;det.attT=now}
+  if(r<thr){
+    if(++det.silent>4){det.last=-1;pact.clear();if(rec.on)rec.ev.forEach(e=>{if(e.end==null&&e.mic)e.end=now-rec.t0})}
+    det.cand=-1;showHeard(null);return}
   det.silent=0;
-  const f=yin(buf,actx.sampleRate);if(f<0){det.cand=-1;return}
+  if(set.poly){
+    const S=polyDetect(actx.sampleRate);showHeard(S.map(o=>o.m));
+    for(const o of S){const st=pact.get(o.m)||{c:0,e:false,miss:0,lo:o.s,eF:-99};st.c++;st.miss=0;
+      if(st.e&&o.s>st.lo*1.5&&now-(det.attT||0)<250&&det.frame-st.eF>6)st.e=false;
+      st.lo=st.e?Math.min(st.lo,o.s):o.s;pact.set(o.m,st)}
+    for(const [m,st] of pact)if(!S.some(o=>o.m===m)){st.c=0;if(++st.miss>3)pact.delete(m)}
+    if(now<muteUntil||now-(det.attT||0)<130)return;
+    const ready=[...pact].filter(([,st])=>st.c>=2),fresh=ready.filter(([,st])=>!st.e);
+    if(!fresh.length)return;
+    const active=ready.map(([m])=>m);
+    fresh.forEach(([,st])=>{st.e=true;st.eF=det.frame;st.lo=1e9});
+    fresh.sort((a,b)=>a[0]-b[0]).forEach(([m])=>input(m,'mic',active));
+    return;
+  }
+  const f=yin(x,actx.sampleRate);if(f<0){det.cand=-1;return}
   const mf=69+12*Math.log2(f/440),m=Math.round(mf);if(m<36||m>96)return;
   showHeard(m,(mf-m)*100);
   if(m===det.cand)det.cnt++;else{det.cand=m;det.cnt=1}
-  if(det.cnt<2||performance.now()<muteUntil)return;
+  if(det.cnt<2||now<muteUntil)return;
   const fresh=m!==det.last&&!(det.last>=0&&(m-det.last)%12===0&&!det.attack);
-  if((fresh||det.attack)&&det.frame-det.lastF>4){det.last=m;det.lastF=det.frame;det.attack=false;input(m,'mic')}
+  if((fresh||det.attack)&&det.frame-det.lastF>4){det.last=m;det.lastF=det.frame;det.attack=false;input(m,'mic',[m])}
 }
 function showHeard(m,cents){
-  $('sHeard').textContent=m==null?'–':nm(m,true);
-  $('tun').style.left=m==null?'50%':`calc(${50+Math.max(-50,Math.min(50,cents))}% - 2px)`;
-  $('tun').style.background=m==null?'var(--mute)':Math.abs(cents)<15?'var(--ok)':'var(--bad)';
+  const arr=Array.isArray(m);
+  $('sHeard').textContent=m==null||(arr&&!m.length)?'–':arr?m.map(x=>nm(x,true)).join(' '):nm(m,true);
+  const c=arr||m==null?null:cents;
+  $('tun').style.left=c==null?'50%':`calc(${50+Math.max(-50,Math.min(50,c))}% - 2px)`;
+  $('tun').style.background=c==null?'var(--mute)':Math.abs(c)<15?'var(--ok)':'var(--bad)';
 }
 
 /* ---------- 연습 로직 ---------- */
@@ -303,7 +359,7 @@ function reset(){
   const f=Math.max(1,+$('mFrom').value||1),t=Math.max(f,+$('mTo').value||1);
   offBeat=(f-1)*song.ts;const end=t*song.ts;
   notes=all.filter(n=>n.b>=offBeat&&n.b<end&&n.m!==null);
-  stat=notes.map(()=>'');idx=0;hits=0;wrong=0;errs=[];viewBeat=notes[0]?notes[0].b:0;
+  stat=notes.map(()=>'');got=notes.map(()=>new Set());idx=0;hits=0;wrong=0;errs=[];viewBeat=notes[0]?notes[0].b:0;
   $('btnStart').textContent='▶ 시작';updateUI();
 }
 function start(){
@@ -315,18 +371,28 @@ function start(){
   updateUI();
 }
 const match=(a,b)=>set.octFree?((a-b)%12+12)%12===0:a===b;
-function input(m,from){
+const names=ms=>ms.map(m=>nm(m)).join('·');
+// 마이크가 배음(옥타브·12도 등)을 따로 잡은 것이면 틀린 음으로 세지 않음
+const overtone=(m,act)=>act&&act.some(a=>a!==m&&[12,19,24,28,31].includes(m-a));
+function input(m,from,act){
   if(from==='screen'||from==='key'){tone(m,0.6);muteUntil=performance.now()+450}
   if(rec.on){recNote(m,from);return}
   if(!running){flashKey(m,'p');return}
   if(set.mode==='wait'){
-    const n=notes[idx];
-    if(n&&match(m,n.m)){stat[idx]='hit';hits++;idx++;flashKey(m,'g');if(idx>=notes.length)finish();}
-    else{wrong++;flashKey(m,'r');say(`${nm(m)} 말고 ${nm(n.m)}예요.`,true)}
+    const n=notes[idx];if(!n)return;
+    if(n.ms.some(t=>match(m,t))){
+      const t=n.ms.find(t=>match(m,t)&&!got[idx].has(t));if(t!==undefined)got[idx].add(t);flashKey(m,'g');
+      if(got[idx].size===n.ms.length){stat[idx]='hit';hits++;idx++;if(idx>=notes.length)finish()}
+      else say(`좋아요! 남은 음: ${names(n.ms.filter(t=>!got[idx].has(t)))}`);
+    }else if(from==='mic'&&overtone(m,act))return;
+    else{wrong++;flashKey(m,'r');say(`${nm(m)} 말고 ${names(n.ms.filter(t=>!got[idx].has(t)))}예요.`,true)}
   }else{
     const now=performance.now()-t0,w=set.win;let best=-1,bd=1e9;
-    notes.forEach((n,i)=>{if(stat[i])return;const dt=now-(n.b-offBeat)*msBeat;if(Math.abs(dt)<=w&&match(m,n.m)&&Math.abs(dt)<bd){bd=Math.abs(dt);best=i}});
-    if(best>=0){const dt=now-(notes[best].b-offBeat)*msBeat;stat[best]='hit';hits++;errs.push(dt);flashKey(m,'g');say(Math.abs(dt)<w*0.4?'정확해요!':dt<0?'조금 빨랐어요':'조금 늦었어요')}
+    notes.forEach((n,i)=>{if(stat[i])return;const dt=now-(n.b-offBeat)*msBeat;if(Math.abs(dt)<=w&&n.ms.some(t=>match(m,t)&&!got[i].has(t))&&Math.abs(dt)<bd){bd=Math.abs(dt);best=i}});
+    if(best>=0){
+      const n=notes[best],dt=now-(n.b-offBeat)*msBeat;got[best].add(n.ms.find(t=>match(m,t)&&!got[best].has(t)));flashKey(m,'g');
+      if(got[best].size===n.ms.length){stat[best]='hit';hits++;errs.push(dt);say(Math.abs(dt)<w*0.4?'정확해요!':dt<0?'조금 빨랐어요':'조금 늦었어요')}
+    }else if(from==='mic'&&overtone(m,act))return;
     else{wrong++;flashKey(m,'r')}
   }
   updateUI();
@@ -351,7 +417,7 @@ function recNote(m,from){
     const t=performance.now()-rec.t0-(from==='mic'?60:0);
     if(t<-rec.ms*0.5){flashKey(m,'r');return}
     rec.ev.push({m,t,end:null,mic:from==='mic'});
-  }else rec.ev.push({m});
+  }else rec.ev.push({m,t:performance.now()});
   flashKey(m,'g');recLive();
 }
 function recLive(){
@@ -359,22 +425,24 @@ function recLive(){
 }
 function recBuild(){
   const q=rec.q,ms=rec.ms,out=[];
-  if(rec.mode==='step')rec.ev.forEach(e=>out.push({m:e.m,d:1}));
+  // 거의 동시에 친 음은 화음으로 묶기
+  const groups=[];
+  if(rec.mode==='step'){rec.ev.forEach(e=>{const g=groups.at(-1);if(g&&e.t-g.t<250)g.ms.add(e.m);else groups.push({t:e.t,ms:new Set([e.m])})});groups.forEach(g=>out.push({ms:[...g.ms],d:1}))}
   else{
-    let ev=rec.ev.map(e=>({m:e.m,b:Math.max(0,Math.round(e.t/ms/q)*q),e:e.end!=null?e.end/ms:null}));
-    ev=ev.filter((e,i)=>i===0||e.b>ev[i-1].b);
+    rec.ev.forEach(e=>{const b=Math.max(0,Math.round(e.t/ms/q)*q),en=e.end!=null?e.end/ms:null,g=groups.at(-1);
+      if(g&&(b<=g.b||e.t-g.t<90)){g.ms.add(e.m);if(en!=null)g.e=Math.max(g.e??0,en)}else groups.push({b,t:e.t,e:en,ms:new Set([e.m])})});
     let cur=0;
-    ev.forEach((e,i)=>{
-      if(e.b>cur)out.push({m:null,d:e.b-cur});
+    groups.forEach((e,i)=>{
+      if(e.b>cur)out.push({ms:null,d:e.b-cur});
       const held=e.e!=null?Math.max(q,Math.round((e.e-e.b)/q)*q):null;
-      let d=i+1<ev.length?ev[i+1].b-e.b:(held??1);
+      let d=i+1<groups.length?groups[i+1].b-e.b:(held??1);
       if(held!=null&&d-held>=1)d=held;
-      out.push({m:e.m,d});cur=e.b+d;
+      out.push({ms:[...e.ms],d});cur=e.b+d;
     });
-    const end=Math.ceil(cur/rec.ts-1e-6)*rec.ts;if(end-cur>=q&&out.length)out.push({m:null,d:end-cur});
+    const end=Math.ceil(cur/rec.ts-1e-6)*rec.ts;if(end-cur>=q&&out.length)out.push({ms:null,d:end-cur});
   }
   let s='',acc=0;
-  out.forEach(n=>{s+=(n.m==null?'R':noteTxt(n.m))+':'+(+n.d.toFixed(3))+' ';acc+=n.d;if(rec.mode==='rhythm'&&Math.abs(acc/rec.ts-Math.round(acc/rec.ts))<1e-6)s+='| '});
+  out.forEach(n=>{s+=(n.ms==null?'R':n.ms.sort((a,b)=>a-b).map(noteTxt).join('+'))+':'+(+n.d.toFixed(3))+' ';acc+=n.d;if(rec.mode==='rhythm'&&Math.abs(acc/rec.ts-Math.round(acc/rec.ts))<1e-6)s+='| '});
   return s.replace(/\|\s*$/,'').trim();
 }
 function recStop(){
@@ -390,7 +458,7 @@ $('rUndo').onclick=()=>{rec.ev.pop();recLive()};
 $('cPlay').onclick=()=>{
   let ns;try{ns=parseSong($('cNotes').value)}catch(e){say(e.message,true);return}
   const sp=60/Math.max(30,+$('cBpm').value||90);
-  ns.forEach(n=>{if(n.m!==null)tone(n.m,n.d*sp,0.28,n.b*sp+0.05)});
+  ns.forEach(n=>(n.ms||[]).forEach(m=>tone(m,n.d*sp,0.24,n.b*sp+0.05)));
   const last=ns.at(-1);muteUntil=performance.now()+((last.b+last.d)*sp+0.6)*1000;
 };
 
@@ -427,7 +495,7 @@ function finish(){
 function loadSongMeta(){const best=store.get('pp-best',{})[song.id+'|'+set.level];$('songMeta').textContent=$('songMeta').textContent.replace(/ · 최고 \d+%$/,'')+(best!=null?` · 최고 ${best}%`:'')}
 function listen(){
   reset();const c=ac();const sp=60/(song.bpm*set.tempo/100);
-  notes.forEach(n=>tone(n.m,n.d*sp,0.28,(n.b-offBeat)*sp+0.05));
+  notes.forEach(n=>n.ms.forEach(m=>tone(m,n.d*sp,0.24,(n.b-offBeat)*sp+0.05)));
   const endMs=((notes.at(-1).b-offBeat+notes.at(-1).d)*sp+0.6)*1000;muteUntil=performance.now()+endMs;
   say('들어보는 중에는 마이크 입력을 잠시 멈춰요.');
 }
@@ -436,15 +504,15 @@ let msgT;function say(t,bad,keep){$('msg').textContent=t;$('msg').style.color=ba
 /* ---------- 화면 ---------- */
 function updateUI(light){
   const n=notes[idx];
-  $('sTarget').textContent=n?nm(n.m,true):'끝';
+  $('sTarget').textContent=n?n.ms.filter(m=>!(got[idx]&&got[idx].has(m))).map(m=>nm(m,true)).join(' '):'끝';
   $('sProg').textContent=`${Math.min(idx,notes.length)} / ${notes.length}`;
   $('sScore').textContent=`${hits} · ${wrong}`;
   document.querySelectorAll('#kb .t').forEach(k=>k.classList.remove('t'));
-  if(set.hiKey&&n&&(running||!light)){const k=kbKey(n.m);if(k)k.classList.add('t')}
+  if(set.hiKey&&n&&(running||!light))n.ms.forEach(m=>{const k=kbKey(m);if(k)k.classList.add('t')});
 }
 let kbLo=60,kbHi=84;
 function buildKb(){
-  const ms=all.filter(n=>n.m!==null).map(n=>n.m);
+  const ms=all.flatMap(n=>n.ms||[]);
   kbLo=Math.min(60,Math.floor(Math.min(...ms)/12)*12);kbHi=Math.max(kbLo+23,Math.ceil((Math.max(...ms)+1)/12)*12-1);
   const kb=$('kb');kb.innerHTML='';const whites=[];for(let m=kbLo;m<=kbHi;m++)if(!isBlack(m))whites.push(m);
   const w=100/whites.length;
@@ -475,18 +543,22 @@ function draw(){
   cx.fillStyle=ink;cx.font=`${gap*6.2}px serif`;cx.textBaseline='alphabetic';cx.fillText('𝄞',6,base+gap*1.2);
   notes.forEach((n,i)=>{
     const x=xOf(n.b);if(x<-20||x>W+20)return;
-    const s=stepOf(n.m),y=yOf(s);
-    const col=stat[i]==='hit'?css.getPropertyValue('--ok'):stat[i]==='miss'?css.getPropertyValue('--bad'):i===idx&&running?css.getPropertyValue('--hint'):ink;
+    const ss=n.ms.map(stepOf),lo=Math.min(...ss),hi=Math.max(...ss);
+    const okCol=css.getPropertyValue('--ok'),col=stat[i]==='hit'?okCol:stat[i]==='miss'?css.getPropertyValue('--bad'):i===idx&&running?css.getPropertyValue('--hint'):ink;
     cx.strokeStyle=ink;cx.lineWidth=1;cx.globalAlpha=.55;
-    for(let l=28;l>=s;l-=2){cx.beginPath();cx.moveTo(x-gap,yOf(l));cx.lineTo(x+gap,yOf(l));cx.stroke()}
-    for(let l=42;l<=s;l+=2){cx.beginPath();cx.moveTo(x-gap,yOf(l));cx.lineTo(x+gap,yOf(l));cx.stroke()}
-    cx.globalAlpha=1;cx.fillStyle=col;cx.strokeStyle=col;cx.lineWidth=1.6;
-    const hollow=n.d>=2;cx.beginPath();cx.ellipse(x,y,gap*0.62,gap*0.45,-0.35,0,7);hollow?cx.stroke():cx.fill();
-    if(isBlack(n.m)){cx.font=`${gap*1.4}px serif`;cx.fillText('♯',x-gap*1.9,y+gap*0.45)}
-    if(n.d<4){const up=s<34,sx=up?x+gap*0.55:x-gap*0.55,ey=up?y-gap*3.4:y+gap*3.4;cx.beginPath();cx.moveTo(sx,y);cx.lineTo(sx,ey);cx.stroke();
+    for(let l=28;l>=lo;l-=2){cx.beginPath();cx.moveTo(x-gap,yOf(l));cx.lineTo(x+gap,yOf(l));cx.stroke()}
+    for(let l=42;l<=hi;l+=2){cx.beginPath();cx.moveTo(x-gap,yOf(l));cx.lineTo(x+gap,yOf(l));cx.stroke()}
+    cx.globalAlpha=1;cx.lineWidth=1.6;
+    const hollow=n.d>=2;
+    n.ms.forEach((m,j)=>{const s=ss[j],y=yOf(s),c=got[i]&&got[i].has(m)?okCol:col;
+      const sh=j>0&&ss[j]-ss[j-1]===1?gap*1.15:0;
+      cx.fillStyle=c;cx.strokeStyle=c;cx.beginPath();cx.ellipse(x+sh,y,gap*0.62,gap*0.45,-0.35,0,7);hollow?cx.stroke():cx.fill();
+      if(isBlack(m)){cx.font=`${gap*1.4}px serif`;cx.fillText('♯',x-gap*1.9-(j%2)*gap*0.9,y+gap*0.45)}});
+    cx.fillStyle=col;cx.strokeStyle=col;
+    if(n.d<4){const up=(lo+hi)/2<34,sx=up?x+gap*0.55:x-gap*0.55,y0=up?yOf(lo):yOf(hi),ey=up?yOf(hi)-gap*3.4:yOf(lo)+gap*3.4;cx.beginPath();cx.moveTo(sx,y0);cx.lineTo(sx,ey);cx.stroke();
       if(n.d<1){cx.beginPath();cx.moveTo(sx,ey);cx.quadraticCurveTo(sx+gap*1.1,ey+(up?gap*1.2:-gap*1.2),sx+gap*0.6,ey+(up?gap*2.2:-gap*2.2));cx.stroke()}}
-    if([3,1.5,0.75].includes(n.d)){cx.beginPath();cx.arc(x+gap*1.1,y-(s%2===0?gap*0.3:0),2,0,7);cx.fill()}
-    if(set.names){cx.font='600 13px system-ui';cx.textAlign='center';cx.fillText(nm(n.m),x,H-10);cx.textAlign='start'}
+    if([3,1.5,0.75].includes(n.d))ss.forEach(s=>{cx.beginPath();cx.arc(x+gap*1.1,yOf(s)-(s%2===0?gap*0.3:0),2,0,7);cx.fill()});
+    if(set.names){cx.font=`600 ${n.ms.length>1?11:13}px system-ui`;cx.textAlign='center';[...n.ms].reverse().forEach((m,j)=>cx.fillText(nm(m),x,H-10-j*13));cx.textAlign='start'}
   });
   if(running&&set.mode==='tempo'){const now=performance.now()-t0;if(now<0){cx.fillStyle=ink;cx.font='700 28px system-ui';cx.fillText(Math.ceil(-now/msBeat),W-50,40)}}
 }
@@ -494,7 +566,7 @@ function draw(){
 /* ---------- 설정 UI ---------- */
 function applySet(){
   $('mode').value=set.mode;$('tempo').value=set.tempo;$('tempoV').textContent=set.tempo+'%';$('win').value=set.win;$('winV').textContent='±'+set.win+'ms';
-  ['hiKey','names','octFree','metro'].forEach(k=>$(k).checked=set[k]);$('nameStyle').value=set.nameStyle;
+  ['hiKey','names','octFree','metro'].forEach(k=>$(k).checked=set[k]);$('nameStyle').value=set.nameStyle;$('detMode').value=set.poly?'poly':'mono';
   $('win').disabled=$('metro').disabled=set.mode!=='tempo';
   document.querySelectorAll('#levels button').forEach(b=>b.classList.toggle('sel',b.dataset.l===set.level));
   store.set('pp-set',set);
@@ -506,6 +578,7 @@ $('mode').onchange=e=>{set.mode=e.target.value;custom()};
 $('tempo').oninput=e=>{set.tempo=+e.target.value;custom()};
 $('win').oninput=e=>{set.win=+e.target.value;custom()};
 ['hiKey','names','octFree','metro'].forEach(k=>$(k).onchange=e=>{set[k]=e.target.checked;custom()});
+$('detMode').onchange=e=>{set.poly=e.target.value==='poly';pact.clear();applySet()};
 $('nameStyle').onchange=e=>{set.nameStyle=e.target.value;applySet();buildKb();updateUI()};
 function fillSongs(){$('songSel').innerHTML=songs().map(s=>`<option value="${esc(s.id)}">${esc(s.title)}</option>`).join('');$('songSel').value=set.songId;
   $('cList').innerHTML=customs.map(s=>`<li><span>${esc(s.title)}</span><button data-del="${esc(s.id)}">삭제</button></li>`).join('')}
