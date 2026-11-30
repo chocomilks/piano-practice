@@ -141,8 +141,19 @@ ul.songs li button{min-height:32px;padding:0 10px;font-size:13px}
       <div style="flex:1"><label for="cBpm">BPM</label><input type="number" id="cBpm" value="90" min="30" max="240"></div>
       <div style="flex:1"><label for="cTs">한 마디 박 수</label><input type="number" id="cTs" value="4" min="2" max="12"></div>
     </div>
+    <div style="border:1px dashed var(--line);border-radius:12px;padding:4px 10px 10px;margin-top:12px">
+      <label for="rMode">🎹 연주해서 받아 적기</label>
+      <select id="rMode">
+        <option value="step">음만 받아 적기 — 천천히 쳐도 됨 (모두 1박)</option>
+        <option value="rhythm">박자까지 녹음 — 메트로놈에 맞춰 연주</option>
+      </select>
+      <div id="rQrow" hidden><label for="rQ">가장 짧은 음</label>
+        <select id="rQ"><option value="1">4분음표 (1박)</option><option value="0.5" selected>8분음표 (반 박)</option><option value="0.25">16분음표 (1/4박)</option></select></div>
+      <div class="bar" style="margin-top:8px"><button id="rBtn">● 녹음 시작</button><button id="rUndo" disabled>마지막 음 지우기</button></div>
+      <p class="note" id="rLive" style="margin:6px 0 0">피아노·화면 건반·MIDI 어느 것으로 쳐도 받아 적어요. 끝나면 아래 음표 칸에 채워지니 고쳐서 추가하세요.</p>
+    </div>
     <label for="cNotes">음표</label><textarea id="cNotes" placeholder="G4:1 E4:1 G4:1 E4:1 | A4:2 G4:2"></textarea>
-    <div class="bar" style="margin-top:8px"><button id="cAdd">추가</button></div>
+    <div class="bar" style="margin-top:8px"><button id="cAdd">추가</button><button id="cPlay">입력한 곡 들어보기</button></div>
     <ul class="songs" id="cList"></ul>
   </div>
 </aside>
@@ -259,7 +270,7 @@ function micFrame(){
   const thr=0.003+(10-$('sens').value)*0.004;det.frame++;
   const h=det.hist;const minPrev=h.length?Math.min(...h.slice(-5)):0;h.push(r);if(h.length>12)h.shift();
   if(r>thr*1.5&&r>minPrev*1.7)det.attack=true;
-  if(r<thr){if(++det.silent>4)det.last=-1;det.cand=-1;showHeard(null);return}
+  if(r<thr){if(++det.silent>4){det.last=-1;if(rec.on&&rec.mode==='rhythm'){const e=rec.ev.at(-1);if(e&&e.end==null&&e.mic)e.end=performance.now()-rec.t0}}det.cand=-1;showHeard(null);return}
   det.silent=0;
   const f=yin(buf,actx.sampleRate);if(f<0){det.cand=-1;return}
   const mf=69+12*Math.log2(f/440),m=Math.round(mf);if(m<36||m>96)return;
@@ -306,6 +317,7 @@ function start(){
 const match=(a,b)=>set.octFree?((a-b)%12+12)%12===0:a===b;
 function input(m,from){
   if(from==='screen'||from==='key'){tone(m,0.6);muteUntil=performance.now()+450}
+  if(rec.on){recNote(m,from);return}
   if(!running){flashKey(m,'p');return}
   if(set.mode==='wait'){
     const n=notes[idx];
@@ -319,8 +331,76 @@ function input(m,from){
   }
   updateUI();
 }
+/* ---------- 연주 녹음 → 악보 ---------- */
+const rec={on:false,ev:[]};
+const NT=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+const noteTxt=m=>NT[m%12]+(Math.floor(m/12)-1);
+async function recStart(){
+  ac();reset();
+  const bpm=Math.max(30,+$('cBpm').value||90),ts=Math.max(2,+$('cTs').value||4);
+  Object.assign(rec,{on:true,mode:$('rMode').value,q:+$('rQ').value,ev:[],ms:60000/bpm,ts,lastBeat:-99});
+  rec.t0=performance.now()+(rec.mode==='rhythm'?ts*rec.ms:0);
+  $('rBtn').textContent='■ 녹음 끝';$('rBtn').classList.add('primary');$('rUndo').disabled=false;
+  if(!micOn)await startMic();
+  if(!rec.on)return;
+  say(rec.mode==='rhythm'?`메트로놈 한 마디(${ts}박) 뒤에 연주를 시작하세요.`:'한 음씩 쳐 보세요. 다 치면 "녹음 끝".',false,true);
+  recLive();
+}
+function recNote(m,from){
+  if(rec.mode==='rhythm'){
+    const t=performance.now()-rec.t0-(from==='mic'?60:0);
+    if(t<-rec.ms*0.5){flashKey(m,'r');return}
+    rec.ev.push({m,t,end:null,mic:from==='mic'});
+  }else rec.ev.push({m});
+  flashKey(m,'g');recLive();
+}
+function recLive(){
+  $('rLive').textContent=rec.ev.length?`${rec.ev.length}개: … `+rec.ev.slice(-10).map(e=>nm(e.m,true)).join(' '):'아직 받은 음이 없어요.';
+}
+function recBuild(){
+  const q=rec.q,ms=rec.ms,out=[];
+  if(rec.mode==='step')rec.ev.forEach(e=>out.push({m:e.m,d:1}));
+  else{
+    let ev=rec.ev.map(e=>({m:e.m,b:Math.max(0,Math.round(e.t/ms/q)*q),e:e.end!=null?e.end/ms:null}));
+    ev=ev.filter((e,i)=>i===0||e.b>ev[i-1].b);
+    let cur=0;
+    ev.forEach((e,i)=>{
+      if(e.b>cur)out.push({m:null,d:e.b-cur});
+      const held=e.e!=null?Math.max(q,Math.round((e.e-e.b)/q)*q):null;
+      let d=i+1<ev.length?ev[i+1].b-e.b:(held??1);
+      if(held!=null&&d-held>=1)d=held;
+      out.push({m:e.m,d});cur=e.b+d;
+    });
+    const end=Math.ceil(cur/rec.ts-1e-6)*rec.ts;if(end-cur>=q&&out.length)out.push({m:null,d:end-cur});
+  }
+  let s='',acc=0;
+  out.forEach(n=>{s+=(n.m==null?'R':noteTxt(n.m))+':'+(+n.d.toFixed(3))+' ';acc+=n.d;if(rec.mode==='rhythm'&&Math.abs(acc/rec.ts-Math.round(acc/rec.ts))<1e-6)s+='| '});
+  return s.replace(/\|\s*$/,'').trim();
+}
+function recStop(){
+  rec.on=false;$('rBtn').textContent='● 녹음 시작';$('rBtn').classList.remove('primary');$('rUndo').disabled=true;
+  if(!rec.ev.length){say('받은 음이 없어요.',true);recLive();return}
+  $('cNotes').value=recBuild();if(!$('cTitle').value.trim())$('cTitle').value='내가 친 곡';
+  $('rLive').textContent=`${rec.ev.length}개 음을 받아 적었어요. 틀린 음은 고친 뒤 "추가"를 누르세요.`;
+  say('받아 적기 완료! "입력한 곡 들어보기"로 확인해 보세요.');
+}
+$('rMode').onchange=e=>$('rQrow').hidden=e.target.value!=='rhythm';
+$('rBtn').onclick=()=>rec.on?recStop():recStart();
+$('rUndo').onclick=()=>{rec.ev.pop();recLive()};
+$('cPlay').onclick=()=>{
+  let ns;try{ns=parseSong($('cNotes').value)}catch(e){say(e.message,true);return}
+  const sp=60/Math.max(30,+$('cBpm').value||90);
+  ns.forEach(n=>{if(n.m!==null)tone(n.m,n.d*sp,0.28,n.b*sp+0.05)});
+  const last=ns.at(-1);muteUntil=performance.now()+((last.b+last.d)*sp+0.6)*1000;
+};
+
 function tick(){
   micFrame();
+  if(rec.on&&rec.mode==='rhythm'){
+    const now=performance.now(),beat=Math.floor((now-rec.t0)/rec.ms);
+    if(beat>rec.lastBeat){rec.lastBeat=beat;click(((beat%rec.ts)+rec.ts)%rec.ts===0);muteUntil=Math.max(muteUntil,now+90);
+      if(beat===0)say('지금 연주하세요! 🎹',false,true);else if(beat<0)say(`${-beat}…`,false,true)}
+  }
   if(running&&set.mode==='tempo'){
     const now=performance.now()-t0,beat=Math.floor(now/msBeat);
     if(set.metro&&beat>lastClick){lastClick=beat;click(((beat%song.ts)+song.ts)%song.ts===0)}
