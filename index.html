@@ -171,6 +171,10 @@ ul.songs li button{min-height:32px;padding:0 10px;font-size:13px}
 </div></div>
 
 <script>
+window.onerror=function(m,src,l){var d=document.getElementById('msg');if(d){d.style.color='#d32f2f';d.textContent='오류: '+m+' (줄 '+l+') — 이 문구를 알려 주세요.'}};
+window.onunhandledrejection=function(e){window.onerror(String(e.reason&&e.reason.message||e.reason),'',0)};
+</script>
+<script>
 {
 /* ---------- 곡 데이터 (사이트 목록 중 저작권이 만료된 전래·고전 선율만 직접 채보) ---------- */
 const BUILTIN=[
@@ -243,7 +247,7 @@ let analyser=null,buf=null,micOn=false,muteUntil=0;
 const det={cand:-1,cnt:0,last:-1,lastF:-99,silent:0,hist:[],attack:false,frame:0};
 async function startMic(){
   try{
-    if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){
+    if(!window.isSecureContext||!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia)){
       say(`이 주소(${location.protocol}//…)에서는 브라우저가 마이크 기능 자체를 막아요. 권한 문제가 아니라 https 주소로 열어야 해요.`,true,true);return}
     if(window.self!==window.top){say('미리보기 창 안에서는 마이크를 쓸 수 없어요. 파일을 크롬에서 직접 열어 주세요.',true,true);return}
     const c=ac();
@@ -268,7 +272,7 @@ function yin(x,sr){
   let T=-1;
   for(let t=minT;t<=maxT;t++){if(c[t]<0.15){while(t+1<=maxT&&c[t+1]<c[t])t++;T=t;break}}
   if(T<0)return -1;
-  const a=c[T-1]??c[T],b=c[T],e=c[T+1]??c[T],den=a+e-2*b,p=den?T+(a-e)/(2*den):T;
+  const a=T>0?c[T-1]:c[T],b=c[T],e=T<maxT?c[T+1]:c[T],den=a+e-2*b,p=den?T+(a-e)/(2*den):T;
   return sr/p;
 }
 /* 화음 인식: 스펙트럼 봉우리 → 배음 묶기 → 찾은 음의 배음을 빼고 반복 */
@@ -297,7 +301,7 @@ function polyDetect(sr){
     if(!best||best.s<mx*0.08)break;
     if(it===0)first=best.s;else if(best.s<first*0.28)break;
     res.push({m:best.m,s:best.s});
-    best.hs.forEach(([pi,a],h)=>{if(pi<0)return;const nb=[best.hs[h-1]?.[1],a,best.hs[h+1]?.[1]].filter(x=>x>0);const env=nb.reduce((x,y)=>x+y,0)/nb.length;pk[pi].a=Math.max(0,pk[pi].a-Math.min(a,env))});
+    best.hs.forEach(([pi,a],h)=>{if(pi<0)return;const nb=[best.hs[h-1]?best.hs[h-1][1]:0,a,best.hs[h+1]?best.hs[h+1][1]:0].filter(x=>x>0);const env=nb.reduce((x,y)=>x+y,0)/nb.length;pk[pi].a=Math.max(0,pk[pi].a-Math.min(a,env))});
   }
   return res;
 }
@@ -348,7 +352,7 @@ function showHeard(m,cents){
 function loadSong(){
   song=songs().find(s=>s.id===set.songId)||BUILTIN[0];set.songId=song.id;
   try{all=parseSong(song.notes)}catch(e){all=parseSong(BUILTIN[0].notes)}
-  const total=Math.ceil((all.at(-1).b+all.at(-1).d)/song.ts);
+  const total=Math.ceil((all.slice(-1)[0].b+all.slice(-1)[0].d)/song.ts);
   $('mFrom').max=$('mTo').max=total;
   if(!(+$('mTo').value)||+$('mTo').value>total||$('mTo').dataset.song!==song.id){$('mFrom').value=1;$('mTo').value=total;$('mTo').dataset.song=song.id}
   $('songTitle').textContent=song.title;$('songNote').textContent=song.src||'직접 추가한 곡';
@@ -429,15 +433,15 @@ function recBuild(){
   const q=rec.q,ms=rec.ms,out=[];
   // 거의 동시에 친 음은 화음으로 묶기
   const groups=[];
-  if(rec.mode==='step'){rec.ev.forEach(e=>{const g=groups.at(-1);if(g&&e.t-g.t<(e.mic?250:60))g.ms.add(e.m);else groups.push({t:e.t,mic:e.mic,ms:new Set([e.m])})});groups.forEach(g=>out.push({ms:[...g.ms],d:1}))}
+  if(rec.mode==='step'){rec.ev.forEach(e=>{const g=groups.slice(-1)[0];if(g&&e.t-g.t<(e.mic?250:60))g.ms.add(e.m);else groups.push({t:e.t,mic:e.mic,ms:new Set([e.m])})});groups.forEach(g=>out.push({ms:[...g.ms],d:1}))}
   else{
-    rec.ev.forEach(e=>{const b=Math.max(0,Math.round(e.t/ms/q)*q),en=e.end!=null?e.end/ms:null,g=groups.at(-1);
-      if(g&&(b<=g.b||e.t-g.t<(e.mic?90:40))){g.ms.add(e.m);if(en!=null)g.e=Math.max(g.e??0,en)}else groups.push({b,t:e.t,e:en,ms:new Set([e.m])})});
+    rec.ev.forEach(e=>{const b=Math.max(0,Math.round(e.t/ms/q)*q),en=e.end!=null?e.end/ms:null,g=groups.slice(-1)[0];
+      if(g&&(b<=g.b||e.t-g.t<(e.mic?90:40))){g.ms.add(e.m);if(en!=null)g.e=Math.max(g.e==null?0:g.e,en)}else groups.push({b,t:e.t,e:en,ms:new Set([e.m])})});
     let cur=0;
     groups.forEach((e,i)=>{
       if(e.b>cur)out.push({ms:null,d:e.b-cur});
       const held=e.e!=null?Math.max(q,Math.round((e.e-e.b)/q)*q):null;
-      let d=i+1<groups.length?groups[i+1].b-e.b:(held??1);
+      let d=i+1<groups.length?groups[i+1].b-e.b:(held==null?1:held);
       if(held!=null&&d-held>=1)d=held;
       out.push({ms:[...e.ms],d});cur=e.b+d;
     });
@@ -463,8 +467,8 @@ $('cPlay').onclick=()=>{
   ac().resume().catch(()=>{});
   ns.forEach(n=>(n.ms||[]).forEach(m=>tone(m,n.d*sp,0.24,n.b*sp+0.1)));
   say(`🔊 재생 중… (${ns.filter(n=>n.ms).length}개 음) — 소리가 안 들리면 휴대폰 무음 모드와 미디어 볼륨을 확인하세요.`);
-  $('cMsg').textContent='🔊 재생 중…';setTimeout(()=>$('cMsg').textContent='',((ns.at(-1).b+ns.at(-1).d)*sp+0.5)*1000);
-  const last=ns.at(-1);muteUntil=performance.now()+((last.b+last.d)*sp+0.6)*1000;
+  $('cMsg').textContent='🔊 재생 중…';setTimeout(()=>$('cMsg').textContent='',((ns.slice(-1)[0].b+ns.slice(-1)[0].d)*sp+0.5)*1000);
+  const last=ns.slice(-1)[0];muteUntil=performance.now()+((last.b+last.d)*sp+0.6)*1000;
 };
 
 function tick(){
@@ -481,9 +485,9 @@ function tick(){
     if(now>=0&&$('msg').textContent.startsWith('한 마디'))say('');
     notes.forEach((n,i)=>{if(!stat[i]&&now>(n.b-offBeat)*msBeat+set.win)stat[i]='miss'});
     idx=stat.findIndex(s=>!s);if(idx<0)idx=notes.length;
-    const last=notes.at(-1);if(now>(last.b-offBeat+last.d)*msBeat+set.win)finish();
+    const last=notes.slice(-1)[0];if(now>(last.b-offBeat+last.d)*msBeat+set.win)finish();
     viewBeat=offBeat+now/msBeat;updateUI(true);
-  }else{const tb=notes[Math.min(idx,notes.length-1)]?.b??0;viewBeat+=(tb-viewBeat)*0.15}
+  }else{const tn=notes[Math.min(idx,notes.length-1)],tb=tn?tn.b:0;viewBeat+=(tb-viewBeat)*0.15}
   draw();requestAnimationFrame(tick);
 }
 function finish(){
@@ -501,7 +505,7 @@ function loadSongMeta(){const best=store.get('pp-best',{})[song.id+'|'+set.level
 function listen(){
   reset();const c=ac();const sp=60/(song.bpm*set.tempo/100);
   notes.forEach(n=>n.ms.forEach(m=>tone(m,n.d*sp,0.24,(n.b-offBeat)*sp+0.05)));
-  const endMs=((notes.at(-1).b-offBeat+notes.at(-1).d)*sp+0.6)*1000;muteUntil=performance.now()+endMs;
+  const endMs=((notes.slice(-1)[0].b-offBeat+notes.slice(-1)[0].d)*sp+0.6)*1000;muteUntil=performance.now()+endMs;
   say('들어보는 중에는 마이크 입력을 잠시 멈춰요.');
 }
 let msgT;function say(t,bad,keep){$('msg').textContent=t;$('msg').style.color=bad?'var(--bad)':'';clearTimeout(msgT);if(t&&!keep&&!t.startsWith('마이크를'))msgT=setTimeout(()=>{if($('msg').textContent===t)$('msg').textContent=''},2600)}
