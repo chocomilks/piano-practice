@@ -417,7 +417,7 @@ function recNote(m,from){
     const t=performance.now()-rec.t0-(from==='mic'?60:0);
     if(t<-rec.ms*0.5){flashKey(m,'r');return}
     rec.ev.push({m,t,end:null,mic:from==='mic'});
-  }else rec.ev.push({m,t:performance.now()});
+  }else rec.ev.push({m,t:performance.now(),mic:from==='mic'});
   flashKey(m,'g');recLive();
 }
 function recLive(){
@@ -427,10 +427,10 @@ function recBuild(){
   const q=rec.q,ms=rec.ms,out=[];
   // 거의 동시에 친 음은 화음으로 묶기
   const groups=[];
-  if(rec.mode==='step'){rec.ev.forEach(e=>{const g=groups.at(-1);if(g&&e.t-g.t<250)g.ms.add(e.m);else groups.push({t:e.t,ms:new Set([e.m])})});groups.forEach(g=>out.push({ms:[...g.ms],d:1}))}
+  if(rec.mode==='step'){rec.ev.forEach(e=>{const g=groups.at(-1);if(g&&e.t-g.t<(e.mic?250:60))g.ms.add(e.m);else groups.push({t:e.t,mic:e.mic,ms:new Set([e.m])})});groups.forEach(g=>out.push({ms:[...g.ms],d:1}))}
   else{
     rec.ev.forEach(e=>{const b=Math.max(0,Math.round(e.t/ms/q)*q),en=e.end!=null?e.end/ms:null,g=groups.at(-1);
-      if(g&&(b<=g.b||e.t-g.t<90)){g.ms.add(e.m);if(en!=null)g.e=Math.max(g.e??0,en)}else groups.push({b,t:e.t,e:en,ms:new Set([e.m])})});
+      if(g&&(b<=g.b||e.t-g.t<(e.mic?90:40))){g.ms.add(e.m);if(en!=null)g.e=Math.max(g.e??0,en)}else groups.push({b,t:e.t,e:en,ms:new Set([e.m])})});
     let cur=0;
     groups.forEach((e,i)=>{
       if(e.b>cur)out.push({ms:null,d:e.b-cur});
