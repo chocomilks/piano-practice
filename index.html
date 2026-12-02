@@ -125,6 +125,7 @@ ul.songs li button{min-height:32px;padding:0 10px;font-size:13px}
     <label class="chk"><input type="checkbox" id="hiKey"> 칠 건반 미리 표시</label>
     <label class="chk"><input type="checkbox" id="names"> 음표 아래 계이름 표시</label>
     <label class="chk"><input type="checkbox" id="octFree"> 옥타브 상관없이 인정</label>
+    <label class="chk"><input type="checkbox" id="chordEasy"> 화음 너그럽게 (3음 중 2음, 2음 중 1음만 맞아도 통과)</label>
     <label class="chk"><input type="checkbox" id="metro"> 메트로놈 (박자 맞추기)</label>
     <label for="nameStyle">음이름 표기</label>
     <select id="nameStyle"><option value="ko">도 레 미</option><option value="en">C D E</option></select>
@@ -202,10 +203,10 @@ const BUILTIN=[
   lh:'C3 D3 E3 F3 | G3 A3 B3 C4 | C4 B3 A3 G3 | F3 E3 D3 C3'}
 ];
 const LEVELS={
- intro:{label:'입문',mode:'wait',tempo:60,win:400,hiKey:true,names:true,octFree:true,metro:false},
- easy:{label:'초급',mode:'wait',tempo:80,win:350,hiKey:false,names:true,octFree:true,metro:false},
- mid:{label:'중급',mode:'tempo',tempo:70,win:300,hiKey:true,names:false,octFree:true,metro:true},
- hard:{label:'상급',mode:'tempo',tempo:100,win:150,hiKey:false,names:false,octFree:false,metro:true}
+ intro:{label:'입문',mode:'wait',tempo:60,win:400,hiKey:true,names:true,octFree:true,metro:false,chordEasy:true},
+ easy:{label:'초급',mode:'wait',tempo:80,win:350,hiKey:false,names:true,octFree:true,metro:false,chordEasy:true},
+ mid:{label:'중급',mode:'tempo',tempo:70,win:300,hiKey:true,names:false,octFree:true,metro:true,chordEasy:true},
+ hard:{label:'상급',mode:'tempo',tempo:100,win:150,hiKey:false,names:false,octFree:false,metro:true,chordEasy:false}
 };
 const $=id=>document.getElementById(id);
 const store={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
@@ -259,7 +260,7 @@ function playEvs(evs,sp,off,vol){
 
 /* ---------- 상태 ---------- */
 let customs=store.get('pp-custom',[]);
-let set=Object.assign({level:'intro',nameStyle:'ko',songId:'starlight',poly:true,hand:'rh'},LEVELS.intro,store.get('pp-set',{}));
+let set=Object.assign({level:'intro',nameStyle:'ko',songId:'starlight',poly:true,hand:'rh',chordEasy:true},LEVELS.intro,store.get('pp-set',{}));
 let song,songEnd=0,shownHand='rh',all,notes=[],idx=0,running=false,stat=[],got=[],hits=0,wrong=0,errs=[],t0=0,msBeat=600,offBeat=0,viewBeat=0,lastClick=-1,flash={};
 const songs=()=>BUILTIN.concat(customs);
 
@@ -310,14 +311,29 @@ function yin(x,sr){
 }
 /* 화음 인식: 스펙트럼 봉우리 → 배음 묶기 → 찾은 음의 배음을 빼고 반복 */
 let spec=null;
+let lastPk=[],lastMx=0,pkOrig=[];
+// 악보에서 기다리는 음이 소리에 들어 있는지 직접 확인 (기본음이 약해도 배음으로 찾음)
+function harmSal(pk,m){
+  const f0=440*2**((m-69)/12);let s=0,c=0,f1=0;
+  for(let h=1;h<=6&&f0*h<5000;h++){let a=0;for(const p of pk)if(p.a>a&&Math.abs(p.f/(f0*h)-1)<0.03)a=p.a;if(a>0){s+=a/Math.sqrt(h);c++;if(h<=2)f1=1}}
+  return c>=2&&f1?s:0;
+}
+function wantedNow(){
+  if(!running)return [];
+  if(set.mode==='wait'){const n=notes[idx];return n?n.ms.filter(m=>!got[idx].has(m)):[]}
+  const now=performance.now()-t0,out=[];
+  notes.forEach((n,i)=>{if(!stat[i]&&Math.abs(now-(n.b-offBeat)*msBeat)<=set.win)n.ms.forEach(m=>{if(!got[i].has(m))out.push(m)})});
+  return out;
+}
+const gcnt=new Map();let curStart=0;
 function polyDetect(sr){
   analyser.getFloatFrequencyData(spec);
   const N=spec.length,hz=sr/(N*2),A=new Float32Array(N);let mx=0;
   for(let i=0;i<N;i++){A[i]=10**(spec[i]/20);if(i>3&&A[i]>mx)mx=A[i]}
-  if(!(mx>1e-6))return [];
-  const pk=[],lo=Math.max(2,Math.floor(70/hz)),hi=Math.min(N-2,Math.floor(5000/hz));
+  lastPk=[];lastMx=mx;pkOrig=[];if(!(mx>1e-6))return [];
+  const pk=lastPk,lo=Math.max(2,Math.floor(70/hz)),hi=Math.min(N-2,Math.floor(5000/hz));
   for(let i=lo;i<=hi;i++){const a=A[i];if(a>A[i-1]&&a>=A[i+1]&&a>mx*0.015){const l=A[i-1],r=A[i+1],den=l-2*a+r,o=den?0.5*(l-r)/den:0;pk.push({f:(i+o)*hz,a})}}
-  const res=[];let first=0;
+  const res=[];let first=0;pkOrig=pk.map(p=>({f:p.f,a:p.a}));
   for(let it=0;it<MAXN;it++){
     let best=null;
     for(let m=43;m<=96;m++){
@@ -332,7 +348,7 @@ function polyDetect(sr){
       if(!best||s>best.s)best={m,s,hs};
     }
     if(!best||best.s<mx*0.08)break;
-    if(it===0)first=best.s;else if(best.s<first*0.28)break;
+    if(it===0)first=best.s;else if(best.s<first*0.2)break;
     res.push({m:best.m,s:best.s});
     best.hs.forEach(([pi,a],h)=>{if(pi<0)return;const nb=[best.hs[h-1]?best.hs[h-1][1]:0,a,best.hs[h+1]?best.hs[h+1][1]:0].filter(x=>x>0);const env=nb.reduce((x,y)=>x+y,0)/nb.length;pk[pi].a=Math.max(0,pk[pi].a-Math.min(a,env))});
   }
@@ -357,7 +373,18 @@ function micFrame(){
       if(st.e&&o.s>st.lo*1.5&&now-(det.attT||0)<250&&det.frame-st.eF>6)st.e=false;
       st.lo=st.e?Math.min(st.lo,o.s):o.s;pact.set(o.m,st)}
     for(const [m,st] of pact)if(!S.some(o=>o.m===m)){st.c=0;if(++st.miss>3)pact.delete(m)}
-    if(now<muteUntil||now-(det.attT||0)<130)return;
+    if(now<muteUntil||now-(det.attT||0)<110)return;
+    // 악보 안내 인식: 새로 친 소리(공격) 뒤 0.9초 안에 기다리는 음의 배음이 보이면 인정
+    const want=wantedNow();
+    if(want.length&&(det.attT||0)>curStart&&now-det.attT<900&&pkOrig.length){
+      const ref=Math.max(S.length?S[0].s:0,...want.map(m=>harmSal(pkOrig,m)));
+      want.forEach(t=>{
+        const vs=set.octFree?[t,t-12,t+12]:[t];let ok=false;
+        vs.forEach(v=>{if(harmSal(pkOrig,v)>=ref*0.18)ok=true});
+        const c=ok?(gcnt.get(t)||0)+1:0;gcnt.set(t,c);
+        if(c>=2){gcnt.delete(t);const st=pact.get(t);if(st){st.e=true;st.eF=det.frame}input(t,'mic',S.map(o=>o.m))}
+      });
+    }
     const ready=[...pact].filter(([,st])=>st.c>=2),fresh=ready.filter(([,st])=>!st.e);
     if(!fresh.length)return;
     const active=ready.map(([m])=>m);
@@ -402,7 +429,7 @@ function reset(){
   const f=Math.max(1,+$('mFrom').value||1),t=Math.max(f,+$('mTo').value||1);
   offBeat=(f-1)*song.ts;const end=t*song.ts;
   notes=all.filter(n=>n.b>=offBeat&&n.b<end&&n.m!==null);
-  stat=notes.map(()=>'');got=notes.map(()=>new Set());idx=0;hits=0;wrong=0;errs=[];viewBeat=notes[0]?notes[0].b:0;
+  stat=notes.map(()=>'');got=notes.map(()=>new Set());curStart=performance.now();idx=0;hits=0;wrong=0;errs=[];viewBeat=notes[0]?notes[0].b:0;
   $('btnStart').textContent='▶ 시작';updateUI();
 }
 function start(){
@@ -413,6 +440,7 @@ function start(){
   }else say('첫 음을 쳐 보세요.');
   updateUI();
 }
+const need=n=>set.chordEasy&&n>1?(n===3?2:1):n;
 const match=(a,b)=>set.octFree?((a-b)%12+12)%12===0:a===b;
 const names=ms=>ms.map(m=>nm(m)).join('·');
 // 마이크가 배음(옥타브·12도 등)을 따로 잡은 것이면 틀린 음으로 세지 않음
@@ -423,9 +451,11 @@ function input(m,from,act){
   if(!running){flashKey(m,'p');return}
   if(set.mode==='wait'){
     const n=notes[idx];if(!n)return;
+    // 방금 통과한 화음의 남은 울림이 늦게 잡힌 것은 무시
+    const pv=notes[idx-1];if(from==='mic'&&pv&&performance.now()-curStart<800&&pv.ms.some(t=>match(m,t))&&!((det.attT||0)>curStart+60))return;
     if(n.ms.some(t=>match(m,t))){
       const t=n.ms.find(t=>match(m,t)&&!got[idx].has(t));if(t!==undefined)got[idx].add(t);flashKey(m,'g');
-      if(got[idx].size===n.ms.length){stat[idx]='hit';hits++;idx++;if(idx>=notes.length)finish()}
+      if(got[idx].size>=need(n.ms.length)){stat[idx]='hit';n.ms.forEach(t=>got[idx].add(t));hits++;idx++;curStart=performance.now();gcnt.clear();if(idx>=notes.length)finish()}
       else say(`좋아요! 남은 음: ${names(n.ms.filter(t=>!got[idx].has(t)))}`);
     }else if(from==='mic'&&overtone(m,act))return;
     else{wrong++;flashKey(m,'r');say(`${nm(m)} 말고 ${names(n.ms.filter(t=>!got[idx].has(t)))}예요.`,true)}
@@ -434,7 +464,7 @@ function input(m,from,act){
     notes.forEach((n,i)=>{if(stat[i])return;const dt=now-(n.b-offBeat)*msBeat;if(Math.abs(dt)<=w&&n.ms.some(t=>match(m,t)&&!got[i].has(t))&&Math.abs(dt)<bd){bd=Math.abs(dt);best=i}});
     if(best>=0){
       const n=notes[best],dt=now-(n.b-offBeat)*msBeat;got[best].add(n.ms.find(t=>match(m,t)&&!got[best].has(t)));flashKey(m,'g');
-      if(got[best].size===n.ms.length){stat[best]='hit';hits++;errs.push(dt);say(Math.abs(dt)<w*0.4?'정확해요!':dt<0?'조금 빨랐어요':'조금 늦었어요')}
+      if(got[best].size>=need(n.ms.length)){stat[best]='hit';hits++;errs.push(dt);say(Math.abs(dt)<w*0.4?'정확해요!':dt<0?'조금 빨랐어요':'조금 늦었어요')}
     }else if(from==='mic'&&overtone(m,act))return;
     else{wrong++;flashKey(m,'r')}
   }
@@ -626,7 +656,7 @@ function draw(){
 /* ---------- 설정 UI ---------- */
 function applySet(){
   $('mode').value=set.mode;$('tempo').value=set.tempo;$('tempoV').textContent=set.tempo+'%';$('win').value=set.win;$('winV').textContent='±'+set.win+'ms';
-  ['hiKey','names','octFree','metro'].forEach(k=>$(k).checked=set[k]);$('nameStyle').value=set.nameStyle;$('detMode').value=set.poly?'poly':'mono';$('hand').value=set.hand;
+  ['hiKey','names','octFree','metro','chordEasy'].forEach(k=>$(k).checked=set[k]);$('nameStyle').value=set.nameStyle;$('detMode').value=set.poly?'poly':'mono';$('hand').value=set.hand;
   $('win').disabled=$('metro').disabled=set.mode!=='tempo';
   document.querySelectorAll('#levels button').forEach(b=>b.classList.toggle('sel',b.dataset.l===set.level));
   store.set('pp-set',set);
@@ -637,7 +667,7 @@ const custom=()=>{set.level='custom';applySet();reset()};
 $('mode').onchange=e=>{set.mode=e.target.value;custom()};
 $('tempo').oninput=e=>{set.tempo=+e.target.value;custom()};
 $('win').oninput=e=>{set.win=+e.target.value;custom()};
-['hiKey','names','octFree','metro'].forEach(k=>$(k).onchange=e=>{set[k]=e.target.checked;custom()});
+['hiKey','names','octFree','metro','chordEasy'].forEach(k=>$(k).onchange=e=>{set[k]=e.target.checked;custom()});
 $('hand').onchange=e=>{set.hand=e.target.value;store.set('pp-set',set);loadSong()};
 $('detMode').onchange=e=>{set.poly=e.target.value==='poly';pact.clear();applySet()};
 $('nameStyle').onchange=e=>{set.nameStyle=e.target.value;applySet();buildKb();updateUI()};
