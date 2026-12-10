@@ -311,85 +311,125 @@ function yin(x,sr){
 }
 /* 화음 인식: 스펙트럼 봉우리 → 배음 묶기 → 찾은 음의 배음을 빼고 반복 */
 let spec=null;
-let lastPk=[],lastMx=0,pkOrig=[];
-// 악보에서 기다리는 음이 소리에 들어 있는지 직접 확인 (기본음이 약해도 배음으로 찾음)
-function harmSal(pk,m){
-  const f0=440*2**((m-69)/12);let s=0,c=0,f1=0;
-  for(let h=1;h<=6&&f0*h<5000;h++){let a=0;for(const p of pk)if(p.a>a&&Math.abs(p.f/(f0*h)-1)<0.03)a=p.a;if(a>0){s+=a/Math.sqrt(h);c++;if(h<=2)f1=1}}
-  return c>=2&&f1?s:0;
+/* ===== 화음 인식 =====
+   1) 스펙트럼 봉우리: 주변 잡음 바닥보다 확실히 큰 것만 (해머 타격 잡음 제거)
+   2) 후보 음마다 배음을 1번부터 따라가며 찾음 — 피아노 배음은 위로 갈수록 조금씩 높아지므로(비조화성) 직전에 찾은 배음 기준으로 다음 위치를 예측
+   3) 가장 강한 음부터 확정하고 그 음의 배음을 스펙트럼에서 빼고 반복 (최대 3음)
+   4) 이미 확정된 음의 배음 위치(옥타브·12도 등)에 있는 후보는 아주 강할 때만 인정 */
+const OVERTONE=[12,19,24,28,31,34,36];
+let lastPk=[],pkOrig=[],lastFirst=0;
+function findPeaks(sr){
+  analyser.getFloatFrequencyData(spec);
+  const N=spec.length,hz=sr/(N*2),A=new Float32Array(N),P=new Float32Array(N+1);let mx=0;
+  for(let i=0;i<N;i++){A[i]=Math.pow(10,spec[i]/20);P[i+1]=P[i]+A[i];if(i>3&&A[i]>mx)mx=A[i]}
+  const pk=[];if(!(mx>1e-7))return pk;
+  const lo=Math.max(3,Math.floor(55/hz)),hi=Math.min(N-3,Math.floor(6000/hz)),W=40;
+  for(let i=lo;i<=hi;i++){
+    const a=A[i];if(!(a>A[i-1]&&a>=A[i+1]&&a>A[i-2]&&a>=A[i+2]))continue;
+    const l0=Math.max(0,i-W),r0=Math.min(N,i+W+1),floor=(P[r0]-P[l0])/(r0-l0);
+    if(a<floor*4||a<mx*0.004)continue;
+    const l=A[i-1],r=A[i+1],den=l-2*a+r,o=den?0.5*(l-r)/den:0;pk.push({f:(i+o)*hz,a});
+  }
+  return pk;
 }
+const midiF=m=>440*Math.pow(2,(m-69)/12);
+function harm(pk,m){
+  const f0=midiF(m),hs=[];let ref=f0,refH=1;
+  for(let h=1;h<=10;h++){
+    const fe=ref*h/refH;if(fe>6000)break;
+    const tol=h<=2?0.015:0.03;let k=-1,a=0;
+    for(let j=0;j<pk.length;j++){const p=pk[j];if(p.a>a&&Math.abs(p.f/fe-1)<tol){a=p.a;k=j}}
+    hs.push({k,a});if(k>=0){ref=pk[k].f;refH=h}
+  }
+  return hs;
+}
+function score(pk,m,relaxed){
+  const hs=harm(pk,m);if(hs.length<1)return null;
+  let s=0,c=0,hmax=0;hs.forEach((v,i)=>{if(v.a>0){s+=v.a/Math.sqrt(i+1);c++;hmax=Math.max(hmax,v.a)}});
+  const a1=hs[0].a,a2=hs[1]?hs[1].a:0,a3=hs[2]?hs[2].a:0;
+  if(c<2&&m<84)return null;
+  // 기본음이 반드시 있어야 함 (없으면 화음의 '가짜 한 옥타브 아래 음'이 생김). 저음은 폰 마이크가 약하게 받으므로 기준을 낮춤
+  if(relaxed&&m<55&&a2>0&&a3>0){}   // 악보가 기다리는 저음: 폰 마이크가 기본음을 거의 못 받아도 2·3배음으로 인정
+  else{if(a1<=0||a1<hmax*(m>=55?0.1:0.03))return null;if(m<55&&!(a2>0||a3>0))return null}
+  return {m,s,hs};
+}
+function polyDetect(sr){
+  const pk=findPeaks(sr);pkOrig=pk.map(p=>({f:p.f,a:p.a}));lastPk=pk;lastFirst=0;
+  if(!pk.length)return [];
+  const res=[],skip=new Set();let first=0;
+  for(let guard=0;guard<12&&res.length<MAXN;guard++){
+    // 후보: 각 봉우리를 1~3배음으로 보는 기본음
+    const cand=new Set();
+    pk.forEach(p=>{if(p.a<=0)return;for(let h=1;h<=3;h++){const mf=69+12*Math.log2(p.f/h/440),m=Math.round(mf);if(Math.abs(mf-m)<0.4&&m>=40&&m<=96&&!skip.has(m)&&!res.some(r=>r.m===m))cand.add(m)}});
+    let best=null;cand.forEach(m=>{const c=score(pk,m);if(c&&(!best||c.s>best.s))best=c});
+    if(!best)break;
+    if(!res.length)first=best.s;else if(best.s<first*0.25)break;
+    if(res.some(r=>OVERTONE.indexOf(best.m-r.m)>=0)&&best.s<first*0.6){skip.add(best.m);continue}
+    res.push({m:best.m,s:best.s});
+    best.hs.forEach((v,i)=>{if(v.k<0)return;const nb=[best.hs[i-1],v,best.hs[i+1]].filter(x=>x&&x.a>0).map(x=>x.a);const env=nb.reduce((x,y)=>x+y,0)/nb.length;pk[v.k].a=Math.max(0,pk[v.k].a-Math.min(v.a,env*1.3))});
+  }
+  lastFirst=first;
+  return res;
+}
+// 악보에서 지금 기다리는 음
 function wantedNow(){
   if(!running)return [];
   if(set.mode==='wait'){const n=notes[idx];return n?n.ms.filter(m=>!got[idx].has(m)):[]}
   const now=performance.now()-t0,out=[];
-  notes.forEach((n,i)=>{if(!stat[i]&&Math.abs(now-(n.b-offBeat)*msBeat)<=set.win)n.ms.forEach(m=>{if(!got[i].has(m))out.push(m)})});
+  notes.forEach((n,i)=>{if(!stat[i]&&Math.abs(now-(n.b-offBeat)*msBeat)<=set.win+250)n.ms.forEach(m=>{if(!got[i].has(m))out.push(m)})});
   return out;
 }
-const gcnt=new Map();let curStart=0;
-function polyDetect(sr){
-  analyser.getFloatFrequencyData(spec);
-  const N=spec.length,hz=sr/(N*2),A=new Float32Array(N);let mx=0;
-  for(let i=0;i<N;i++){A[i]=10**(spec[i]/20);if(i>3&&A[i]>mx)mx=A[i]}
-  lastPk=[];lastMx=mx;pkOrig=[];if(!(mx>1e-6))return [];
-  const pk=lastPk,lo=Math.max(2,Math.floor(70/hz)),hi=Math.min(N-2,Math.floor(5000/hz));
-  for(let i=lo;i<=hi;i++){const a=A[i];if(a>A[i-1]&&a>=A[i+1]&&a>mx*0.015){const l=A[i-1],r=A[i+1],den=l-2*a+r,o=den?0.5*(l-r)/den:0;pk.push({f:(i+o)*hz,a})}}
-  const res=[];let first=0;pkOrig=pk.map(p=>({f:p.f,a:p.a}));
-  for(let it=0;it<MAXN;it++){
-    let best=null;
-    for(let m=43;m<=96;m++){
-      if(res.some(r=>r.m===m))continue;
-      const f0=440*2**((m-69)/12),hs=[];let s=0,cnt=0;
-      for(let h=1;h<=8&&f0*h<5000;h++){
-        let a=0,pi=-1;for(let k=0;k<pk.length;k++){const p=pk[k];if(p.a>a&&Math.abs(p.f/(f0*h)-1)<0.025){a=p.a;pi=k}}
-        hs.push([pi,a]);if(a>0){s+=a/Math.sqrt(h);cnt++}
-      }
-      const hmax=Math.max(...hs.map(v=>v[1]));if(!(hs[0][1]>=hmax*0.12))continue;
-      if(cnt<2&&m<84)continue;
-      if(!best||s>best.s)best={m,s,hs};
-    }
-    if(!best||best.s<mx*0.08)break;
-    if(it===0)first=best.s;else if(best.s<first*0.2)break;
-    res.push({m:best.m,s:best.s});
-    best.hs.forEach(([pi,a],h)=>{if(pi<0)return;const nb=[best.hs[h-1]?best.hs[h-1][1]:0,a,best.hs[h+1]?best.hs[h+1][1]:0].filter(x=>x>0);const env=nb.reduce((x,y)=>x+y,0)/nb.length;pk[pi].a=Math.max(0,pk[pi].a-Math.min(a,env))});
-  }
-  return res;
-}
-const pact=new Map();
+// 남은 스펙트럼(확정된 음의 배음을 뺀 나머지)에 기다리는 음이 있는지
+function residualHas(m,stable){
+  // 기다리는 저음의 배음(한 옥타브·12도 위)이 '다른 음'으로 잡혔다면 원래 스펙트럼에서 저음을 확인
+  const up=stable.some(x=>x-m===12||x-m===19);
+  const c=score(up?pkOrig:lastPk,m,true);return !!c&&c.s>=lastFirst*(up?0.15:0.25)}
+const gcnt=new Map(),gdone=new Map(),pact=new Map(),emitted=new Map();let curStart=0;
 function micFrame(){
   if(!micOn)return;
   analyser.getFloatTimeDomainData(buf);
   const x=buf.subarray(buf.length-2048);
   let r=0;for(let i=0;i<x.length;i++)r+=x[i]*x[i];r=Math.sqrt(r/x.length);
-  const thr=0.003+(10-$('sens').value)*0.004,now=performance.now();det.frame++;
-  const h=det.hist;const minPrev=h.length?Math.min(...h.slice(-5)):0;h.push(r);if(h.length>12)h.shift();
-  if(r>thr*1.5&&r>minPrev*1.7){det.attack=true;det.attT=now}
+  // 소리 문턱: 감도 기준값과 주변 소음(천천히 따라가는 바닥값)의 3배 중 큰 쪽
+  const now=performance.now();det.frame++;
+  const thr=0.0012+(10-$('sens').value)*0.0016;   // 감도 6 ≈ 0.0076
+  const h=det.hist;const minPrev=h.length?Math.min.apply(null,h.slice(-5)):0;h.push(r);if(h.length>12)h.shift();
+  // 새 타건: 소리가 갑자기 커지거나, 조용하다가 소리가 시작될 때
+  if(r>thr&&(r>minPrev*1.7||det.silent>4)){det.attack=true;det.attT=now;if(window.__ppDebug)window.__ppDebug.push({t:now,att:+r.toFixed(4),minPrev:+minPrev.toFixed(4)})}
   if(r<thr){
-    if(++det.silent>4){det.last=-1;pact.clear();if(rec.on)rec.ev.forEach(e=>{if(e.end==null&&e.mic)e.end=now-rec.t0})}
+    if(++det.silent>4){det.last=-1;pact.clear();emitted.clear();gcnt.clear();gdone.clear();if(rec.on)rec.ev.forEach(e=>{if(e.end==null&&e.mic)e.end=now-rec.t0})}
     det.cand=-1;showHeard(null);return}
   det.silent=0;
   if(set.poly){
-    const S=polyDetect(actx.sampleRate);showHeard(S.map(o=>o.m));
-    for(const o of S){const st=pact.get(o.m)||{c:0,e:false,miss:0,lo:o.s,eF:-99};st.c++;st.miss=0;
-      if(st.e&&o.s>st.lo*1.5&&now-(det.attT||0)<250&&det.frame-st.eF>6)st.e=false;
-      st.lo=st.e?Math.min(st.lo,o.s):o.s;pact.set(o.m,st)}
-    for(const [m,st] of pact)if(!S.some(o=>o.m===m)){st.c=0;if(++st.miss>3)pact.delete(m)}
-    if(now<muteUntil||now-(det.attT||0)<110)return;
-    // 악보 안내 인식: 새로 친 소리(공격) 뒤 0.9초 안에 기다리는 음의 배음이 보이면 인정
+    const S=polyDetect(actx.sampleRate);
+    if(window.__ppDebug)window.__ppDebug.push({t:now,raw:S.map(o=>o.m)});
+    // 여러 번 연속으로 잡힌 음만 '확정' — 순간적으로 스친 음은 화면에도 안 띄움
+    S.forEach(o=>{const st=pact.get(o.m)||{c:0,miss:0};st.c++;st.miss=0;st.s=o.s;pact.set(o.m,st);const e=emitted.get(o.m);if(e)e.lo=Math.min(e.lo,o.s)});
+    pact.forEach((st,m)=>{if(!S.some(o=>o.m===m)){st.c=0;if(++st.miss>8){pact.delete(m);const e=emitted.get(m);if(e)e.gone=true}}});
+    const stable=[];pact.forEach((st,m)=>{if(st.c>=3)stable.push(m)});stable.sort((a,b)=>a-b);
+    showHeard(stable);
+    if(window.__ppDebug)window.__ppDebug.push({t:now,S:stable});
+    // 화면 건반·들어보기·메트로놈 소리는 마이크가 다시 받지 않도록 '이미 입력됨'으로 처리
+    if(now<muteUntil){stable.forEach(m=>emitted.set(m,{t:now,att:det.attT||0,lo:pact.get(m).s}));return}
+    if(now-(det.attT||0)<130)return;
+    const attT=det.attT&&now-det.attT<1200?det.attT:now-150;   // 친 시각(소리가 커진 순간)
+    // 새로 친 음만 입력: 처음 나온 음, 또는 마지막 입력 뒤에 다시 쳐서 세기가 확 커진 음
+    // 맥놀이로 잠깐 약해졌다 돌아온 음은 새 음이 아님 — 마지막 입력 뒤에 새 타건이 있어야 함
+    const lastAtt=det.attT||0;
+    const fresh=stable.filter(m=>{const e=emitted.get(m);return !e||(lastAtt>e.att+30&&(e.gone||pact.get(m).s>e.lo*1.4))});
+    fresh.forEach(m=>emitted.set(m,{t:attT,att:lastAtt,lo:pact.get(m).s}));
+    fresh.forEach(m=>input(m,'mic',stable,attT));
+    // 악보 안내: 기다리는 음이 약하게 섞여 있으면 남은 스펙트럼에서 찾아 인정
     const want=wantedNow();
-    if(want.length&&(det.attT||0)>curStart&&now-det.attT<900&&pkOrig.length){
-      const ref=Math.max(S.length?S[0].s:0,...want.map(m=>harmSal(pkOrig,m)));
+    if(want.length&&attT>curStart&&now-attT<900&&lastFirst>0){
       want.forEach(t=>{
-        const vs=set.octFree?[t,t-12,t+12]:[t];let ok=false;
-        vs.forEach(v=>{if(harmSal(pkOrig,v)>=ref*0.18)ok=true});
+        if(stable.some(m=>match(m,t)))return;
+        const vs=set.octFree?[t,t-12,t+12]:[t];
+        const ok=vs.some(v=>residualHas(v,stable));
         const c=ok?(gcnt.get(t)||0)+1:0;gcnt.set(t,c);
-        if(c>=2){gcnt.delete(t);const st=pact.get(t);if(st){st.e=true;st.eF=det.frame}input(t,'mic',S.map(o=>o.m))}
+        if(c>=3&&gdone.get(t)!==attT){gcnt.delete(t);gdone.set(t,attT);if(!emitted.has(t))emitted.set(t,{t:attT,att:det.attT||0,lo:1e9});input(t,'mic',stable,attT)}
       });
     }
-    const ready=[...pact].filter(([,st])=>st.c>=2),fresh=ready.filter(([,st])=>!st.e);
-    if(!fresh.length)return;
-    const active=ready.map(([m])=>m);
-    fresh.forEach(([,st])=>{st.e=true;st.eF=det.frame;st.lo=1e9});
-    fresh.sort((a,b)=>a[0]-b[0]).forEach(([m])=>input(m,'mic',active));
     return;
   }
   const f=yin(x,actx.sampleRate);if(f<0){det.cand=-1;return}
@@ -398,7 +438,7 @@ function micFrame(){
   if(m===det.cand)det.cnt++;else{det.cand=m;det.cnt=1}
   if(det.cnt<2||now<muteUntil)return;
   const fresh=m!==det.last&&!(det.last>=0&&(m-det.last)%12===0&&!det.attack);
-  if((fresh||det.attack)&&det.frame-det.lastF>4){det.last=m;det.lastF=det.frame;det.attack=false;input(m,'mic',[m])}
+  if((fresh||det.attack)&&det.frame-det.lastF>4){const tOn=det.attack&&now-det.attT<400?det.attT:now-60;det.last=m;det.lastF=det.frame;det.attack=false;input(m,'mic',[m],tOn)}
 }
 function showHeard(m,cents){
   const arr=Array.isArray(m);
@@ -444,15 +484,16 @@ const need=n=>set.chordEasy&&n>1?(n===3?2:1):n;
 const match=(a,b)=>set.octFree?((a-b)%12+12)%12===0:a===b;
 const names=ms=>ms.map(m=>nm(m)).join('·');
 // 마이크가 배음(옥타브·12도 등)을 따로 잡은 것이면 틀린 음으로 세지 않음
-const overtone=(m,act)=>act&&act.some(a=>a!==m&&[12,19,24,28,31].includes(m-a));
-function input(m,from,act){
+const overtone=(m,act)=>(act||[]).concat(wantedNow()).some(a=>a!==m&&[12,19,24,28,31].includes(m-a));
+function input(m,from,act,tOn){
+  if(window.__ppDebug)window.__ppDebug.push({t:performance.now(),in:m,from});
   if(from==='screen'||from==='key'){tone(m,0.6);muteUntil=performance.now()+450}
-  if(rec.on){recNote(m,from);return}
+  if(rec.on){recNote(m,from,tOn);return}
   if(!running){flashKey(m,'p');return}
   if(set.mode==='wait'){
     const n=notes[idx];if(!n)return;
-    // 방금 통과한 화음의 남은 울림이 늦게 잡힌 것은 무시
-    const pv=notes[idx-1];if(from==='mic'&&pv&&performance.now()-curStart<800&&pv.ms.some(t=>match(m,t))&&!((det.attT||0)>curStart+60))return;
+    // 이번 음표가 시작되기 전에 친 소리(앞 화음의 남은 울림)는 무시
+    if(from==='mic'&&tOn&&tOn<=curStart+20)return;
     if(n.ms.some(t=>match(m,t))){
       const t=n.ms.find(t=>match(m,t)&&!got[idx].has(t));if(t!==undefined)got[idx].add(t);flashKey(m,'g');
       if(got[idx].size>=need(n.ms.length)){stat[idx]='hit';n.ms.forEach(t=>got[idx].add(t));hits++;idx++;curStart=performance.now();gcnt.clear();if(idx>=notes.length)finish()}
@@ -460,7 +501,7 @@ function input(m,from,act){
     }else if(from==='mic'&&overtone(m,act))return;
     else{wrong++;flashKey(m,'r');say(`${nm(m)} 말고 ${names(n.ms.filter(t=>!got[idx].has(t)))}예요.`,true)}
   }else{
-    const now=performance.now()-t0,w=set.win;let best=-1,bd=1e9;
+    const now=(tOn||performance.now())-t0,w=set.win;let best=-1,bd=1e9;
     notes.forEach((n,i)=>{if(stat[i])return;const dt=now-(n.b-offBeat)*msBeat;if(Math.abs(dt)<=w&&n.ms.some(t=>match(m,t)&&!got[i].has(t))&&Math.abs(dt)<bd){bd=Math.abs(dt);best=i}});
     if(best>=0){
       const n=notes[best],dt=now-(n.b-offBeat)*msBeat;got[best].add(n.ms.find(t=>match(m,t)&&!got[best].has(t)));flashKey(m,'g');
@@ -485,12 +526,12 @@ async function recStart(){
   say(rec.mode==='rhythm'?`메트로놈 한 마디(${ts}박) 뒤에 연주를 시작하세요.`:'한 음씩 쳐 보세요. 다 치면 "녹음 끝".',false,true);
   recLive();
 }
-function recNote(m,from){
+function recNote(m,from,tOn){
   if(rec.mode==='rhythm'){
-    const t=performance.now()-rec.t0-(from==='mic'?60:0);
+    const t=(tOn||performance.now())-rec.t0;
     if(t<-rec.ms*0.5){flashKey(m,'r');return}
     rec.ev.push({m,t,end:null,mic:from==='mic'});
-  }else rec.ev.push({m,t:performance.now(),mic:from==='mic'});
+  }else rec.ev.push({m,t:tOn||performance.now(),mic:from==='mic'});
   flashKey(m,'g');recLive();
 }
 function recLive(){
