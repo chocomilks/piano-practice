@@ -781,7 +781,10 @@ $('btnMidi').onclick=async()=>{
     midiAcc=await navigator.requestMIDIAccess();
     midiAcc.onstatechange=()=>midiBind();   // 나중에 케이블을 꽂거나 뽑아도 자동 반영
     if(!midiBind())say('연결된 MIDI 장치가 없어요. 피아노 전원을 켜고 USB 케이블을 꽂으면 자동으로 연결돼요.',true,true);
-  }catch(e){say('MIDI 연결 실패: '+(e.message||e.name),true,true)}
+  }catch(e){
+    const deny=e.name==='NotAllowedError'||e.name==='SecurityError'||/not granted|denied/i.test(e.message||'');
+    say(deny?'MIDI 권한이 막혀 있어요. 크롬 주소창 왼쪽 아이콘 › 권한 › MIDI 기기를 "허용"으로 바꾸고 다시 누르세요. (다른 앱 안의 브라우저라면 크롬에서 직접 열어 주세요)'
+      :'MIDI 연결 실패: '+(e.message||e.name),true,true)}
 };
 
 applySet();fillSongs();loadSong();requestAnimationFrame(tick);
