@@ -250,6 +250,7 @@ function buildEvents(sg,hand){
     const order=[r[0],l[0],r[1],r[2],l[1],l[2]].filter(m=>m!=null);
     order.forEach(m=>{if(keep.length<MAXN&&!keep.includes(m))keep.push(m)});
     if(e.r)e.r.ms=e.r.ms.filter(m=>keep.includes(m));if(e.l)e.l.ms=e.l.ms.filter(m=>keep.includes(m)&&!(e.r&&e.r.ms.includes(m)));
+    e.drop=r.concat(l).filter(m=>keep.indexOf(m)<0);   // 3음 제한으로 빠진 음 (쳐도 틀림 아님)
     e.ms=keep.sort((a,b)=>a-b);e.m=e.ms[0];e.d=Math.max(e.r?e.r.d:0,e.l?e.l.d:0);
   });
   return {evs,end,hand,hasLh:lh.length>0};
@@ -408,7 +409,7 @@ function residualHas(m,stable){
   const c=score(up?pkOrig:lastPk,m,true);return !!c&&c.s>=lastFirst*(up?0.15:0.25)}
 const gcnt=new Map(),gdone=new Map(),pact=new Map(),emitted=new Map(),lowSeen=new Map();  // lowSeen: 최근에 울린 저음과 그 시각let curStart=0;
 function micFrame(){
-  if(!micOn)return;
+  if(!micOn||midiOn)return;
   analyser.getFloatTimeDomainData(buf);
   const x=buf.subarray(buf.length-2048);
   let r=0;for(let i=0;i<x.length;i++)r+=x[i]*x[i];r=Math.sqrt(r/x.length);
@@ -516,6 +517,10 @@ function input(m,from,act,tOn){
     const n=notes[idx];if(!n)return;
     // 이번 음표가 시작되기 전에 친 소리(앞 화음의 남은 울림)는 무시
     if(from==='mic'&&tOn&&tOn<=curStart+20)return;
+    // 화음을 통과시킨 바로 그 순간에 함께 누른 음, 3음 제한으로 빠진 음은 틀림이 아님
+    const pv=notes[idx-1];
+    if(pv&&performance.now()-curStart<150&&(pv.ms.concat(pv.drop||[])).some(t=>t===m))return;
+    if((n.drop||[]).indexOf(m)>=0)return;
     if(n.ms.some(t=>match(m,t))){
       const t=n.ms.find(t=>match(m,t)&&!got[idx].has(t));if(t!==undefined)got[idx].add(t);flashKey(m,'g');
       if(got[idx].size>=need(n.ms.length)){stat[idx]='hit';n.ms.forEach(t=>got[idx].add(t));hits++;idx++;curStart=performance.now();gcnt.clear();if(idx>=notes.length)finish()}
@@ -759,10 +764,24 @@ $('rClose').onclick=()=>$('modal').classList.remove('show');
 $('kb').addEventListener('pointerdown',e=>{const m=+e.target.dataset.m;if(m){e.preventDefault();input(m,'screen')}});
 const KEYS='awsedftgyhujkolp;';
 addEventListener('keydown',e=>{if(e.repeat||/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))return;const i=KEYS.indexOf(e.key.toLowerCase());if(i>=0){input(kbLo+i,'key');e.preventDefault()}else if(e.key===' '){e.preventDefault();$('btnStart').click()}});
+/* MIDI: 디지털 피아노를 USB로 연결하면 건반 신호를 그대로 받음 (마이크보다 정확) */
+let midiAcc=null,midiOn=false;
+function midiBind(){
+  if(!midiAcc)return;const names=[];
+  midiAcc.inputs.forEach(inp=>{if(inp.state==='disconnected')return;names.push(inp.name||'MIDI 장치');
+    inp.onmidimessage=ev=>{const d=ev.data,st=d[0]&0xf0;if(st===0x90&&d[2]>0){muteUntil=performance.now()+300;input(d[1],'midi',null,ev.timeStamp||performance.now())}}});
+  midiOn=names.length>0;
+  $('btnMidi').classList.toggle('on',midiOn);$('btnMidi').textContent=midiOn?'🎹 MIDI 연결됨':'MIDI 연결';
+  if(midiOn)say(`${names.join(', ')} 연결됨 — 건반 신호로 인식해서 마이크는 쓰지 않아요.`,false,true);
+  return names.length;
+}
 $('btnMidi').onclick=async()=>{
-  if(!navigator.requestMIDIAccess){say('이 브라우저는 MIDI를 지원하지 않아요 (크롬/엣지 권장).',true);return}
-  try{const a=await navigator.requestMIDIAccess();let c=0;a.inputs.forEach(inp=>{c++;inp.onmidimessage=ev=>{const[s,n,v]=ev.data;if((s&0xf0)===0x90&&v>0){muteUntil=performance.now()+300;input(n,'midi-silent')}}});
-    say(c?`MIDI 장치 ${c}개 연결됨`:'연결된 MIDI 장치가 없어요.',!c);if(c){$('btnMidi').classList.add('on')}}catch(e){say('MIDI 연결 실패',true)}
+  if(!navigator.requestMIDIAccess){say('이 브라우저는 MIDI를 지원하지 않아요. 안드로이드 크롬이나 PC 크롬/엣지에서 열어 주세요. (아이폰·아이패드 브라우저는 지원 안 함)',true,true);return}
+  try{
+    midiAcc=await navigator.requestMIDIAccess();
+    midiAcc.onstatechange=()=>midiBind();   // 나중에 케이블을 꽂거나 뽑아도 자동 반영
+    if(!midiBind())say('연결된 MIDI 장치가 없어요. 피아노 전원을 켜고 USB 케이블을 꽂으면 자동으로 연결돼요.',true,true);
+  }catch(e){say('MIDI 연결 실패: '+(e.message||e.name),true,true)}
 };
 
 applySet();fillSongs();loadSong();requestAnimationFrame(tick);
