@@ -280,6 +280,13 @@ function click(acc){const c=ac(),t=c.currentTime,o=c.createOscillator(),g=c.crea
 /* ---------- 마이크 음정 인식 (YIN) ---------- */
 let analyser=null,buf=null,micOn=false,muteUntil=0;
 const det={cand:-1,cnt:0,last:-1,lastF:-99,silent:0,hist:[],attack:false,frame:0};
+let micStream=null,micSrc=null;
+function stopMic(quiet){
+  try{if(micStream)micStream.getTracks().forEach(t=>t.stop());if(micSrc)micSrc.disconnect()}catch(e){}
+  micStream=null;micSrc=null;micOn=false;
+  $('btnMic').textContent='🎤 마이크 켜기';$('btnMic').classList.remove('on');showHeard(null);
+  if(!quiet)say('마이크를 껐어요.');
+}
 async function startMic(){
   try{
     if(!window.isSecureContext||!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia)){
@@ -292,8 +299,8 @@ async function startMic(){
     if(c.state!=='running')await c.resume();
     analyser=c.createAnalyser();analyser.fftSize=8192;analyser.smoothingTimeConstant=0;
     buf=new Float32Array(8192);spec=new Float32Array(4096);
-    c.createMediaStreamSource(st).connect(analyser);micOn=true;
-    $('btnMic').textContent='🎤 마이크 켜짐';$('btnMic').classList.add('on');say('마이크가 켜졌어요. 피아노를 쳐 보세요.');
+    micSrc=c.createMediaStreamSource(st);micSrc.connect(analyser);micStream=st;micOn=true;
+    $('btnMic').textContent='🎤 마이크 켜짐 (끄기)';$('btnMic').classList.add('on');say('마이크가 켜졌어요. 피아노를 쳐 보세요. 다시 누르면 꺼져요.');
   }catch(e){
     const why={NotAllowedError:location.protocol==='file:'?'크롬이 내려받은 파일(file://)에서는 마이크를 막는 경우가 있어요. https 주소로 열면 해결돼요.':'브라우저나 운영체제(Windows 설정 › 개인정보 › 마이크)에서 막혀 있어요.',
       NotFoundError:'연결된 마이크를 찾지 못했어요.',NotReadableError:'다른 프로그램이 마이크를 쓰고 있어요. 녹음·통화 앱을 닫아 보세요.',OverconstrainedError:'마이크가 요청한 설정을 지원하지 않아요.'}[e.name]||'';
@@ -508,9 +515,17 @@ const match=(a,b)=>set.octFree?((a-b)%12+12)%12===0:a===b;
 const names=ms=>ms.map(m=>nm(m)).join('·');
 // 마이크가 배음(옥타브·12도 등)을 따로 잡은 것이면 틀린 음으로 세지 않음
 const overtone=(m,act)=>(act||[]).concat(wantedNow()).some(a=>a!==m&&[12,19,24,28,31].includes(m-a));
+// 마이크가 아닌 입력(MIDI·화면 건반·키보드)도 '들린 음' 칸에 표시. 거의 동시에 누른 음은 함께 보여 줌
+let played=[],wrongMarks=[];
+function showPlayed(m,ok){
+  const now=performance.now();played=played.filter(p=>now-p.t<250);const p0=played.find(p=>p.m===m);if(p0){if(ok!=null)p0.ok=ok}else played.push({m,ok,t:now});
+  $('sHeard').innerHTML=played.map(p=>`<span style="color:var(${p.ok===false?'--bad':p.ok?'--ok':'--ink'})">${esc(nm(p.m,true))}</span>`).join(' ');
+}
+function markWrong(m){wrongMarks.push({m,t:performance.now()});flashKey(m,'r',900)}
 function input(m,from,act,tOn){
   if(window.__ppDebug)window.__ppDebug.push({t:performance.now(),in:m,from});
   if(from==='screen'||from==='key'){tone(m,0.6);muteUntil=performance.now()+450}
+  if(from!=='mic')showPlayed(m,null);
   if(rec.on){recNote(m,from,tOn);return}
   if(!running){flashKey(m,'p');return}
   if(set.mode==='wait'){
@@ -522,19 +537,19 @@ function input(m,from,act,tOn){
     if(pv&&performance.now()-curStart<150&&(pv.ms.concat(pv.drop||[])).some(t=>t===m))return;
     if((n.drop||[]).indexOf(m)>=0)return;
     if(n.ms.some(t=>match(m,t))){
-      const t=n.ms.find(t=>match(m,t)&&!got[idx].has(t));if(t!==undefined)got[idx].add(t);flashKey(m,'g');
+      const t=n.ms.find(t=>match(m,t)&&!got[idx].has(t));if(t!==undefined)got[idx].add(t);flashKey(m,'g');if(from!=='mic')showPlayed(m,true);
       if(got[idx].size>=need(n.ms.length)){stat[idx]='hit';n.ms.forEach(t=>got[idx].add(t));hits++;idx++;curStart=performance.now();gcnt.clear();if(idx>=notes.length)finish()}
       else say(`좋아요! 남은 음: ${names(n.ms.filter(t=>!got[idx].has(t)))}`);
     }else if(from==='mic'&&overtone(m,act))return;
-    else{wrong++;flashKey(m,'r');say(`${nm(m)} 말고 ${names(n.ms.filter(t=>!got[idx].has(t)))}예요.`,true)}
+    else{wrong++;markWrong(m);if(from!=='mic')showPlayed(m,false);say(`✗ ${nm(m,true)}을(를) 쳤어요 — ${n.ms.filter(t=>!got[idx].has(t)).map(t=>nm(t,true)).join('·')}을(를) 쳐야 해요.`,true)}
   }else{
     const now=(tOn||performance.now())-t0,w=set.win;let best=-1,bd=1e9;
     notes.forEach((n,i)=>{if(stat[i])return;const dt=now-(n.b-offBeat)*msBeat;if(Math.abs(dt)<=w&&n.ms.some(t=>match(m,t)&&!got[i].has(t))&&Math.abs(dt)<bd){bd=Math.abs(dt);best=i}});
     if(best>=0){
-      const n=notes[best],dt=now-(n.b-offBeat)*msBeat;got[best].add(n.ms.find(t=>match(m,t)&&!got[best].has(t)));flashKey(m,'g');
+      const n=notes[best],dt=now-(n.b-offBeat)*msBeat;got[best].add(n.ms.find(t=>match(m,t)&&!got[best].has(t)));flashKey(m,'g');if(from!=='mic')showPlayed(m,true);
       if(got[best].size>=need(n.ms.length)){stat[best]='hit';hits++;errs.push(dt);say(Math.abs(dt)<w*0.4?'정확해요!':dt<0?'조금 빨랐어요':'조금 늦었어요')}
     }else if(from==='mic'&&overtone(m,act))return;
-    else{wrong++;flashKey(m,'r')}
+    else{wrong++;markWrong(m);if(from!=='mic')showPlayed(m,false);say(`✗ ${nm(m,true)}`,true)}
   }
   updateUI();
 }
@@ -668,7 +683,7 @@ function buildKb(){
   for(let m=kbLo;m<=kbHi;m++)if(isBlack(m)){const i=whites.indexOf(m-1)+1,d=document.createElement('div');d.className='kk';d.dataset.m=m;d.style.left=`calc(${i*w}% - ${w*0.3}% + 4px)`;d.style.width=`${w*0.6}%`;kb.appendChild(d)}
 }
 const kbKey=m=>{let k=$('kb').querySelector(`[data-m="${m}"]`);if(!k&&set.octFree){for(let o=kbLo+((m-kbLo)%12+12)%12;o<=kbHi;o+=12){k=$('kb').querySelector(`[data-m="${o}"]`);if(k)break}}return k};
-function flashKey(m,c){const k=kbKey(m);if(!k)return;k.classList.add(c);clearTimeout(flash[m]);flash[m]=setTimeout(()=>k.classList.remove(c),260)}
+function flashKey(m,c,ms){const k=c==='r'?($('kb').querySelector(`[data-m="${m}"]`)||kbKey(m)):kbKey(m);if(!k)return;k.classList.add(c);clearTimeout(flash[m]);flash[m]=setTimeout(()=>k.classList.remove(c),ms||260)}
 
 /* ---------- 오선 그리기 ---------- */
 const cv=$('staff'),cx=cv.getContext('2d');let W=0,H=0;
@@ -718,6 +733,15 @@ function draw(){
   cx.fillStyle=ink;cx.textBaseline='alphabetic';
   staffs.forEach(st=>{if(st===tre){cx.font=`${gap*6.2}px serif`;cx.fillText('𝄞',6,st.base+gap*1.2)}else{cx.font=`${gap*3.6}px serif`;cx.fillText('𝄢',8,st.base-gap*0.75)}});
   if(grand){cx.lineWidth=2;cx.beginPath();cx.moveTo(2,topY);cx.lineTo(2,botY);cx.stroke();cx.lineWidth=1}
+  {const tn=performance.now();wrongMarks=wrongMarks.filter(w=>tn-w.t<1200);
+   wrongMarks.forEach((w,j)=>{
+     const st=grand?(w.m<60?bas:tre):staffs[0],s=stepOf(w.m),x=ph+gap*2.6+j*gap*1.6,y=yOf(st,s);
+     cx.globalAlpha=1-(tn-w.t)/1200;cx.strokeStyle=badCol;cx.fillStyle=badCol;cx.lineWidth=1;
+     for(let l=st.ref-2;l>=s;l-=2){cx.beginPath();cx.moveTo(x-gap,yOf(st,l));cx.lineTo(x+gap,yOf(st,l));cx.stroke()}
+     for(let l=st.ref+10;l<=s;l+=2){cx.beginPath();cx.moveTo(x-gap,yOf(st,l));cx.lineTo(x+gap,yOf(st,l));cx.stroke()}
+     cx.lineWidth=2.2;const r=gap*0.5;cx.beginPath();cx.moveTo(x-r,y-r);cx.lineTo(x+r,y+r);cx.moveTo(x+r,y-r);cx.lineTo(x-r,y+r);cx.stroke();
+     if(isBlack(w.m)){cx.font=`${gap*1.3}px serif`;cx.fillText('♯',x-gap*1.8,y+gap*0.45)}
+     cx.font='700 12px system-ui';cx.textAlign='center';cx.fillText(nm(w.m,true),x,topY-12);cx.textAlign='start';cx.globalAlpha=1});}
   if(running&&set.mode==='tempo'){const now=performance.now()-t0;if(now<0){cx.fillStyle=ink;cx.font='700 28px system-ui';cx.fillText(Math.ceil(-now/msBeat),W-50,40)}}
 }
 
@@ -755,7 +779,7 @@ $('cList').onclick=e=>{const go=e.target.dataset.go;if(go){set.songId=go;store.s
   const id=e.target.dataset.del;if(!id)return;customs=customs.filter(s=>s.id!==id);store.set('pp-custom',customs);if(set.songId===id)set.songId='starlight';fillSongs();loadSong()};
 
 /* ---------- 입력 장치 ---------- */
-$('btnMic').onclick=()=>{if(!micOn)startMic()};
+$('btnMic').onclick=()=>{micOn?stopMic():startMic()};
 $('btnStart').onclick=()=>{running?(reset(),say('멈췄어요.')):start()};
 $('btnReset').onclick=()=>{reset();say('처음으로 돌아왔어요.')};
 $('btnListen').onclick=listen;
@@ -772,7 +796,7 @@ function midiBind(){
     inp.onmidimessage=ev=>{const d=ev.data,st=d[0]&0xf0;if(st===0x90&&d[2]>0){muteUntil=performance.now()+300;input(d[1],'midi',null,ev.timeStamp||performance.now())}}});
   midiOn=names.length>0;
   $('btnMidi').classList.toggle('on',midiOn);$('btnMidi').textContent=midiOn?'🎹 MIDI 연결됨':'MIDI 연결';
-  if(midiOn)say(`${names.join(', ')} 연결됨 — 건반 신호로 인식해서 마이크는 쓰지 않아요.`,false,true);
+  if(midiOn){if(micOn)stopMic(true);say(`${names.join(', ')} 연결됨 — 건반 신호로 인식해서 마이크는 껐어요.`,false,true)}
   return names.length;
 }
 $('btnMidi').onclick=async()=>{
